@@ -51,6 +51,14 @@ func NewPMWRouter(teeNode *pnode.Node, wStorage *wallets.Storage, pStorage *poli
 	sp := signutils.NewProcessor(teeNode, wStorage, proxyURL)
 	r.RegisterInstructionProcessor(op.XRP, op.Pay, instructions.NewProcessor(sp.SignXRPLPayment, teeNode, pStorage, false))
 	r.RegisterInstructionProcessor(op.XRP, op.Reissue, instructions.NewProcessor(sp.SignXRPLPayment, teeNode, pStorage, false))
+	// Bitcoin arrives on the same route: the CSP channel dispatches through the
+	// diamond, so a settled batch reaches the machine as an ordinary
+	// TeeInstructionsSent with opType F_BTC.
+	r.RegisterInstructionProcessor(op.BTC, op.Pay, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, false))
+	r.RegisterInstructionProcessor(op.BTC, op.Reissue, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, false))
+	// Provisions the wallet's multisig binding. Separate from KEY_GENERATE
+	// because the full xpub set does not exist until every key is confirmed.
+	r.RegisterInstructionProcessor(op.BTC, op.KeyBinding, instructions.NewProcessor(sp.ProvisionBTCBinding, teeNode, pStorage, true))
 
 	vp := vrfutils.NewProcessor(teeNode, wStorage)
 	r.RegisterInstructionProcessor(op.Wallet, op.VRF, instructions.NewProcessor(vp.ProveRandomness, teeNode, pStorage, true))

@@ -1,0 +1,171 @@
+package wallets
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+
+	"github.com/btcsuite/btcd/txscript"
+	"github.com/btcsuite/btcd/wire"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/address"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/htlc"
+)
+
+// BTCInputSignature is one machine's contribution for one input.
+type BTCInputSignature struct {
+	// Index is the input's position in the transaction. Carried explicitly so
+	// the assembler never has to infer it from array position.
+	Index int
+	// Signature is DER-encoded WITHOUT the sighash type byte. The assembler
+	// appends it when building the witness, which keeps the byte a property of
+	// how the signature is used rather than of the signature itself.
+	Signature []byte
+	// PubKey is the compressed public key this signature verifies under —
+	// the key at this input's derivation coordinates, not the wallet key.
+	PubKey []byte
+}
+
+// SignBTCBatch produces one signature per input of a proposed transaction.
+//
+// The machine does NOT assemble a witness. It cannot: a k-of-n witness needs k
+// machines' signatures, and no single machine has the others'. Assembly is the
+// facilitator's job, which is also why the sighash type byte is left off here.
+//
+// Every input is signed with a DIFFERENT key, at coordinates the envelope
+// carries. The witness script is DERIVED from the provisioned xpub set rather
+// than read from the envelope — that derivation is what proves the wallet owns
+// the input being spent, instead of taking the proposer's word for it.
+func (w *Wallet) SignBTCBatch(instr csp.Instruction, raw []byte, chainID uint64) ([]BTCInputSignature, error) {
+	if w.SigningAlgo != BTCSignAlgo {
+		return nil, errors.New("wallet is not a bitcoin wallet")
+	}
+	// The binding first: without it nothing below can be checked, only asserted.
+	binding, err := w.BTCBindingOf()
+	if err != nil {
+		return nil, err
+	}
+	params, err := binding.Params()
+	if err != nil {
+		return nil, err
+	}
+	// Is this the proposal the chain decided on? Everything after this point
+	// trusts its contents, so this is the gate that earns it — and binding the
+	// PACKAGE means the proposer's own signature is checked here too, not only
+	// the bytes' hash.
+	env, err := instr.BindPackage(raw, chainID)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := decodeNonWitnessTx(env.RawUnsignedTx)
+	if err != nil {
+		return nil, err
+	}
+	if len(tx.TxIn) != len(env.Inputs) {
+		return nil, fmt.Errorf("transaction has %d inputs but the envelope describes %d",
+			len(tx.TxIn), len(env.Inputs))
+	}
+
+	// The account level is a non-hardened child of each published parent, so
+	// one published key serves every account.
+	accountXpubs, err := address.DeriveAccountXpubs(binding.ParentXpubs, env.AccountIndex, params)
+	if err != nil {
+		return nil, fmt.Errorf("deriving account xpubs: %w", err)
+	}
+
+	prevouts := txscript.NewMultiPrevOutFetcher(nil)
+	scripts := make([][]byte, len(env.Inputs))
+	for i, in := range env.Inputs {
+		var witnessScript []byte
+		var derr error
+		if in.IsEscrow {
+			// An escrow output is spent by its TIMEOUT branch, whose quorum is
+			// this wallet's own k-of-n. So the key each machine signs with is
+			// still the one at (Chain, Index) — only the script the sighash
+			// commits to differs, and it is rebuilt here rather than taken from
+			// the proposal.
+			//
+			// The multisig half comes from the provisioned xpubs, exactly as an
+			// ordinary input's does. Only the hash, the custodian and the
+			// timeout come from the envelope, and a lie about any of them
+			// produces a script that does not hash to the output being spent —
+			// so the signature is useless rather than dangerous. The wallet
+			// still signs nothing it cannot derive.
+			witnessScript, _, derr = htlc.ForWallet(binding.ParentXpubs, env.AccountIndex, binding.Threshold, htlc.Terms{
+				PreimageHash:    env.Escrow.PreimageHash,
+				CustodianPubKey: env.Escrow.CustodianPubKey,
+				Timeout:         int64(env.Escrow.Timeout),
+				Chain:           address.Chain(env.Escrow.Chain),
+				Index:           env.Escrow.Index,
+			}, params)
+			if derr != nil {
+				return nil, fmt.Errorf("rebuilding the escrow script for input %d: %w", i, derr)
+			}
+		} else {
+			_, witnessScript, _, derr = address.Derive(
+				accountXpubs, binding.Threshold, address.Chain(in.Chain), in.Index, params)
+			if derr != nil {
+				return nil, fmt.Errorf("deriving witness script for input %d: %w", i, derr)
+			}
+		}
+		scripts[i] = witnessScript
+
+		// The outpoint the envelope claims must be the one the transaction
+		// actually spends. A mismatch means the coordinates and the value being
+		// signed over belong to different inputs.
+		if tx.TxIn[i].PreviousOutPoint.Hash != in.Txid || tx.TxIn[i].PreviousOutPoint.Index != in.Vout {
+			return nil, fmt.Errorf("input %d: the envelope describes a different outpoint than the transaction spends", i)
+		}
+		pkScript, perr := p2wshScript(witnessScript)
+		if perr != nil {
+			return nil, fmt.Errorf("building scriptPubKey for input %d: %w", i, perr)
+		}
+		prevouts.AddPrevOut(tx.TxIn[i].PreviousOutPoint, wire.NewTxOut(int64(in.ValueSat), pkScript))
+	}
+
+	sigHashes := txscript.NewTxSigHashes(tx, prevouts)
+	out := make([]BTCInputSignature, 0, len(env.Inputs))
+	for i, in := range env.Inputs {
+		// BIP-143 commits to the spent VALUE, which is why the envelope must
+		// carry it and why a lie about it is self-defeating: the signature
+		// would be over a sighash no verifier recomputes.
+		sighash, herr := txscript.CalcWitnessSigHash(
+			scripts[i], sigHashes, txscript.SigHashAll, tx, i, int64(in.ValueSat))
+		if herr != nil {
+			return nil, fmt.Errorf("computing sighash for input %d: %w", i, herr)
+		}
+		sig, serr := w.SignBTCInput(env.AccountIndex, in.Chain, in.Index, sighash)
+		if serr != nil {
+			return nil, fmt.Errorf("signing input %d: %w", i, serr)
+		}
+		pub, perr := w.BTCPubKey(env.AccountIndex, in.Chain, in.Index)
+		if perr != nil {
+			return nil, fmt.Errorf("public key for input %d: %w", i, perr)
+		}
+		out = append(out, BTCInputSignature{Index: i, Signature: sig, PubKey: pub})
+	}
+	return out, nil
+}
+
+// p2wshScript is the witness-v0 scriptPubKey committing to a witness script.
+func p2wshScript(witnessScript []byte) ([]byte, error) {
+	h := sha256.Sum256(witnessScript)
+	return txscript.NewScriptBuilder().AddOp(txscript.OP_0).AddData(h[:]).Script()
+}
+
+// decodeNonWitnessTx parses the envelope's transaction bytes.
+//
+// The envelope carries the NON-WITNESS serialization, which is also the txid
+// preimage — so these bytes are exactly what the finalized proposal hash pins.
+func decodeNonWitnessTx(raw []byte) (*wire.MsgTx, error) {
+	var tx wire.MsgTx
+	if err := tx.DeserializeNoWitness(bytes.NewReader(raw)); err != nil {
+		return nil, fmt.Errorf("decoding unsigned transaction: %w", err)
+	}
+	if len(tx.TxIn) == 0 {
+		return nil, errors.New("unsigned transaction has no inputs")
+	}
+	return &tx, nil
+}
