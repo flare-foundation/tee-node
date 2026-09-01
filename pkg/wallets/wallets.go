@@ -23,7 +23,7 @@ import (
 var EVMSignAlgo = utils.ToHash("keccak256-secp256k1-ecdsa")
 var VRFAlgo = utils.ToHash("keccak256-secp256k1-vrf")
 var XRPSignAlgo = utils.ToHash("sha512half-secp256k1-ecdsa")
-var Algos = []common.Hash{EVMSignAlgo, XRPSignAlgo, VRFAlgo}
+var Algos = []common.Hash{EVMSignAlgo, XRPSignAlgo, VRFAlgo, BTCSignAlgo}
 var XRPType = utils.ToHash("XRP")
 var EVMType = utils.ToHash("EVM")
 

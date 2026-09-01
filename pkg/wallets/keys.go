@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"math/big"
 
+	btcecdsa "github.com/btcsuite/btcd/btcec/v2/ecdsa"
+	"github.com/btcsuite/btcd/chaincfg"
+
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 
@@ -66,7 +69,15 @@ func GenerateNewKey(kg wallet.IWalletKeyManagerKeyGenerate) (*Wallet, error) {
 		Cosigners:          kg.ConfigConstants.Cosigners,
 		CosignersThreshold: kg.ConfigConstants.CosignersThreshold,
 		SettingsVersion:    common.Hash{},
-		Settings:           make(hexutil.Bytes, 0),
+		// A Bitcoin key is published as an XPUB, and an xpub's version bytes
+		// are network specific — so the network has to be known BEFORE the
+		// k-of-n binding exists, which is only assembled once every
+		// participant's key has been confirmed. Seed it here as a plain
+		// string; the binding that later replaces these settings carries the
+		// same value. Without this the key publishes in the mainnet form and
+		// every later derivation against another network fails on the version
+		// byte.
+		Settings: btcInitialSettings(kg.SigningAlgo),
 
 		Status: &WalletStatus{Nonce: 0, StatusCode: 0},
 	}
@@ -145,6 +156,46 @@ func (w *Wallet) KeyExistenceProof(teeID common.Address) (*wallet.IWalletKeyMana
 	}, nil
 }
 
+// SignBTCInput signs one BIP-143 sighash with the key at the given derivation
+// coordinates.
+//
+// The sighash is already a double SHA-256, so it is signed as-is: hashing it
+// again would produce a signature no Bitcoin verifier accepts.
+func (w *Wallet) SignBTCInput(account uint32, chain uint8, index uint32, sighash []byte) ([]byte, error) {
+	if w.SigningAlgo != BTCSignAlgo {
+		return nil, errors.New("wallet is not a bitcoin wallet")
+	}
+	if len(sighash) != 32 {
+		return nil, fmt.Errorf("sighash is %d bytes, want 32", len(sighash))
+	}
+	key, err := BTCDeriveKey(w.PrivateKey, w.btcParams(), account, chain, index)
+	if err != nil {
+		return nil, err
+	}
+	priv, err := key.ECPrivKey()
+	if err != nil {
+		return nil, fmt.Errorf("extracting private key: %w", err)
+	}
+	return btcecdsa.Sign(priv, sighash).Serialize(), nil
+}
+
+// BTCPubKey returns the compressed public key at the given coordinates, which
+// is what the witness script for that address is built from.
+func (w *Wallet) BTCPubKey(account uint32, chain uint8, index uint32) ([]byte, error) {
+	if w.SigningAlgo != BTCSignAlgo {
+		return nil, errors.New("wallet is not a bitcoin wallet")
+	}
+	key, err := BTCDeriveKey(w.PrivateKey, w.btcParams(), account, chain, index)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := key.ECPubKey()
+	if err != nil {
+		return nil, fmt.Errorf("extracting public key: %w", err)
+	}
+	return pub.SerializeCompressed(), nil
+}
+
 // Sign returns a cryptographic signature of the message using the wallet's signing algorithm.
 func (w *Wallet) Sign(msg []byte) ([]byte, error) {
 	switch w.SigningAlgo {
@@ -198,9 +249,38 @@ func (w *Wallet) PubKey() ([]byte, error) {
 		}
 
 		return types.PubKeyToBytes(&prv.PublicKey), nil
+
+	case BTCSignAlgo:
+		// The EXTENDED public key, not a point. A k-of-n P2WSH address is
+		// derived from the n participants' xpubs; a bare point cannot derive
+		// anything, so the chain code has to travel with it.
+		//
+		// This used to swallow the error and return an empty slice — the exact
+		// silent-failure shape main's error return exists to remove, and worse
+		// here, because an empty xpub still serialises into a key-existence
+		// proof and only surfaces later as an address nobody can derive.
+		xpub, err := btcXpub(w.PrivateKey, w.btcParams())
+		if err != nil {
+			return nil, fmt.Errorf("cannot derive the extended public key: %w", err)
+		}
+
+		return []byte(xpub), nil
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}
+}
+
+// btcParams resolves the network this wallet derives against.
+//
+// The network lives in the wallet's settings once a binding exists, and in
+// configuration: two wallets on one machine may target different networks, and
+// a key's identity includes the network it was published under.
+func (w *Wallet) btcParams() *chaincfg.Params {
+	params, err := BTCNetParams(w.btcNetwork())
+	if err != nil {
+		return &chaincfg.MainNetParams
+	}
+	return params
 }
 
 // GenerateKey creates a new private key for the signing algorithm.
@@ -212,6 +292,10 @@ func GenerateKey(signingAlgo common.Hash) ([]byte, error) {
 			return nil, err
 		}
 		return common.BigToHash(sk.D).Bytes(), nil
+	case BTCSignAlgo:
+		// A hierarchy, not a single key: what is stored is the seed every
+		// per-input signing key is derived from.
+		return generateBTCMaster()
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}
