@@ -34,8 +34,19 @@ var restore = sizeConstraint{
 	additionalVariableMessage: 1024 * 1024,
 }
 
-func constraints(opCommand common.Hash) (sizeConstraint, error) {
+// constraints returns the size limits for an op pair.
+//
+// The opType matters, not just the opCommand: PAY and REISSUE are shared across
+// chains and carry different payloads. An XRP payment is fully described by its
+// original message, while a Bitcoin payment carries the proposal envelope in the
+// additional fixed message — the transaction being signed is not otherwise on
+// chain, so there is nothing else for the machine to derive a sighash from.
+func constraints(opType, opCommand common.Hash) (sizeConstraint, error) {
 	oc := op.HashToOPCommand(opCommand)
+
+	if op.HashToOPType(opType) == op.BTC && (oc == op.Pay || oc == op.Reissue) {
+		return defaultConstraint, nil
+	}
 
 	switch oc {
 	case op.InitializePolicy, op.UpdatePolicy, op.KeyInfo, op.KeyProof, op.TEEInfo, op.TEEBackup:
@@ -54,7 +65,7 @@ func constraints(opCommand common.Hash) (sizeConstraint, error) {
 // CheckSize ensures the fixed portion of the instruction adheres to configured
 // size limits.
 func CheckSize(data *instruction.DataFixed) error {
-	c, err := constraints(data.OPCommand)
+	c, err := constraints(data.OPType, data.OPCommand)
 	if err != nil {
 		return err
 	}
@@ -72,7 +83,10 @@ func CheckSize(data *instruction.DataFixed) error {
 // CheckSizeVariableMessages enforces size limits on variable messages for the
 // given instruction command.
 func CheckSizeVariableMessages(opCommand common.Hash, variableMessages []hexutil.Bytes) error {
-	c, err := constraints(opCommand)
+	// Variable-message limits do not vary by chain, so the opType is left zero
+	// here rather than threaded through every caller: it only selects the
+	// Bitcoin FIXED-message allowance, which this function does not consult.
+	c, err := constraints(common.Hash{}, opCommand)
 	if err != nil {
 		return err
 	}

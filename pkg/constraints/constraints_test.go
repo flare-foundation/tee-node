@@ -12,13 +12,13 @@ import (
 
 func testConstraintError(t *testing.T, hash common.Hash) {
 	t.Helper()
-	_, err := constraints(hash)
+	_, err := constraints(common.Hash{}, hash)
 	assert.Error(t, err)
 }
 
 func assertConstraintEqual(t *testing.T, hash common.Hash, expected sizeConstraint) {
 	t.Helper()
-	got, err := constraints(hash)
+	got, err := constraints(common.Hash{}, hash)
 	assert.NoError(t, err)
 	assert.Equal(t, expected, got)
 }
@@ -32,7 +32,7 @@ func TestConstraints(t *testing.T) {
 		testConstraintError(t, op.TEEBackup.Hash())
 	})
 	t.Run("restore constraint: KeyDataProviderRestore", func(t *testing.T) {
-		got, err := constraints(op.KeyDataProviderRestore.Hash())
+		got, err := constraints(common.Hash{}, op.KeyDataProviderRestore.Hash())
 		assert.NoError(t, err)
 		assert.Equal(t, restore, got)
 	})
