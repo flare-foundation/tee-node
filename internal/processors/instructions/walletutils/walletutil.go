@@ -62,6 +62,12 @@ func (p *Processor) keyRestoreDataCheck(
 	if crypto.PubkeyToAddress(*teePubKey) != teeID {
 		return nil, 0, errors.New("teeID does not match given public key")
 	}
+	// Bitcoin keys are BIP-32 seeds, and every path below assumes a fixed-length
+	// scalar. Refuse rather than restore something that looks like a wallet and
+	// derives nothing.
+	if wallets.IsBTC(restoreRequest.BackupId.SigningAlgo) {
+		return nil, 0, wallets.ErrBTCBackupUnsupported
+	}
 	if !slices.Contains(wallets.Algos, restoreRequest.BackupId.SigningAlgo) {
 		return nil, 0, errors.New("signing algorithm not supported")
 	}
