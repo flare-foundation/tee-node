@@ -44,7 +44,13 @@ var restore = sizeConstraint{
 func constraints(opType, opCommand common.Hash) (sizeConstraint, error) {
 	oc := op.HashToOPCommand(opCommand)
 
-	if op.HashToOPType(opType) == op.BTC && (oc == op.Pay || oc == op.Reissue) {
+	// Every BTC batch carries the proposal envelope in the additional fixed
+	// message, whatever the batch does — the transaction being signed is not
+	// otherwise on chain — so the escrow and consolidation commands take the
+	// same allowance as a payment.
+	if op.HashToOPType(opType) == op.BTC &&
+		(oc == op.Pay || oc == op.Reissue ||
+			oc == op.EscrowCreate || oc == op.EscrowReclaim || oc == op.Consolidate) {
 		return defaultConstraint, nil
 	}
 
@@ -53,7 +59,8 @@ func constraints(opType, opCommand common.Hash) (sizeConstraint, error) {
 		return sizeConstraint{}, errors.New("non instruction opCommand")
 	case op.KeyDataProviderRestore, op.KeyDataProviderRestoreTest:
 		return restore, nil
-	case op.Pay, op.Reissue, op.TEEAttestation, op.KeyGenerate, op.KeyDelete:
+	case op.Pay, op.Reissue, op.EscrowCreate, op.EscrowReclaim, op.Consolidate,
+		op.TEEAttestation, op.KeyGenerate, op.KeyDelete:
 		return noAdditional, nil
 	case op.Prove:
 		return defaultConstraint, nil
