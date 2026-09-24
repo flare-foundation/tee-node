@@ -45,6 +45,22 @@ func TestConstraints(t *testing.T) {
 		assertConstraintEqual(t, op.KeyDelete.Hash(), noAdditional)
 	})
 
+	t.Run("payment size follows the opType", func(t *testing.T) {
+		for _, oc := range []op.Command{op.Pay, op.Reissue, op.EscrowCreate, op.EscrowReclaim, op.Consolidate} {
+			got, err := constraints(op.BTC.Hash(), oc.Hash())
+			assert.NoError(t, err)
+			assert.Equal(t, defaultConstraint, got, "a bitcoin %s has no room for its envelope", oc)
+
+			got, err = constraints(op.XRP.Hash(), oc.Hash())
+			assert.NoError(t, err)
+			assert.Equal(t, noAdditional, got, "an XRP %s allows an additional message", oc)
+		}
+
+		got, err := constraints(op.BTC.Hash(), op.KeyGenerate.Hash())
+		assert.NoError(t, err)
+		assert.Equal(t, noAdditional, got, "the bitcoin opType widened a command that is not a payment")
+	})
+
 	t.Run("default constraint: Prove", func(t *testing.T) {
 		assertConstraintEqual(t, op.Prove.Hash(), defaultConstraint)
 		assertConstraintEqual(t, common.HexToHash("0xfffffff"), defaultConstraint)

@@ -35,32 +35,18 @@ var restore = sizeConstraint{
 }
 
 // constraints returns the size limits for an op pair.
-//
-// The opType matters, not just the opCommand: PAY and REISSUE are shared across
-// chains and carry different payloads. An XRP payment is fully described by its
-// original message, while a Bitcoin payment carries the proposal envelope in the
-// additional fixed message — the transaction being signed is not otherwise on
-// chain, so there is nothing else for the machine to derive a sighash from.
 func constraints(opType, opCommand common.Hash) (sizeConstraint, error) {
-	oc := op.HashToOPCommand(opCommand)
-
-	// Every BTC batch carries the proposal envelope in the additional fixed
-	// message, whatever the batch does — the transaction being signed is not
-	// otherwise on chain — so the escrow and consolidation commands take the
-	// same allowance as a payment.
-	if op.HashToOPType(opType) == op.BTC &&
-		(oc == op.Pay || oc == op.Reissue ||
-			oc == op.EscrowCreate || oc == op.EscrowReclaim || oc == op.Consolidate) {
-		return defaultConstraint, nil
-	}
-
-	switch oc {
+	switch op.HashToOPCommand(opCommand) {
 	case op.InitializePolicy, op.UpdatePolicy, op.KeyInfo, op.KeyProof, op.TEEInfo, op.TEEBackup:
 		return sizeConstraint{}, errors.New("non instruction opCommand")
 	case op.KeyDataProviderRestore, op.KeyDataProviderRestoreTest:
 		return restore, nil
-	case op.Pay, op.Reissue, op.EscrowCreate, op.EscrowReclaim, op.Consolidate,
-		op.TEEAttestation, op.KeyGenerate, op.KeyDelete:
+	case op.Pay, op.Reissue, op.EscrowCreate, op.EscrowReclaim, op.Consolidate:
+		if op.HashToOPType(opType) == op.BTC {
+			return defaultConstraint, nil
+		}
+		return noAdditional, nil
+	case op.TEEAttestation, op.KeyGenerate, op.KeyDelete:
 		return noAdditional, nil
 	case op.Prove:
 		return defaultConstraint, nil
