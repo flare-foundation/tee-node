@@ -104,6 +104,9 @@ func TestValidateRejectsUnusableSigningSets(t *testing.T) {
 	for i := range tooMany {
 		tooMany[i] = key(byte(i))
 	}
+	// The same chain code and key under another parent fingerprint.
+	refingerprinted := key(1)
+	refingerprinted[5] ^= 0xff
 	for _, c := range []struct {
 		name      string
 		signers   [][]byte
@@ -115,6 +118,7 @@ func TestValidateRejectsUnusableSigningSets(t *testing.T) {
 		{"threshold above n", [][]byte{key(1), key(2)}, 3},
 		{"a key of the wrong length", [][]byte{key(1), key(2)[:77]}, 1},
 		{"a repeated key", [][]byte{key(1), key(2), key(1)}, 2},
+		{"a repeated key under other metadata", [][]byte{key(1), key(2), refingerprinted}, 2},
 	} {
 		e := sample()
 		e.ParentXpubs, e.Threshold = c.signers, c.threshold

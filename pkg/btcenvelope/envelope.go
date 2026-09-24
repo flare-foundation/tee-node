@@ -36,6 +36,10 @@ const MaxSigners = 20
 // format: version, depth, parent fingerprint, child number, chain code and key.
 const ExtendedKeyLen = 78
 
+// chainCodeOffset is where an extended key's chain code starts. What precedes
+// it is metadata; the chain code and key are what every child derives from.
+const chainCodeOffset = 13
+
 // Envelope is a proposed Bitcoin transaction together with everything a machine
 // needs to sign it.
 type Envelope struct {
@@ -185,16 +189,19 @@ func (e Envelope) Validate() error {
 		return fmt.Errorf("threshold %d is out of range for %d signing keys", e.Threshold, n)
 	}
 	// A repeated key lets one holder fill several signature slots, so a k-of-n
-	// with repeats is not a genuine k-of-n.
+	// with repeats is not a genuine k-of-n. Keys are compared on their chain
+	// code and key only, since the same key under other metadata derives the
+	// same key at every address.
 	seen := make(map[string]struct{}, n)
 	for i, k := range e.ParentXpubs {
 		if len(k) != ExtendedKeyLen {
 			return fmt.Errorf("signing key %d is %d bytes, not a %d-byte extended key", i, len(k), ExtendedKeyLen)
 		}
-		if _, dup := seen[string(k)]; dup {
+		id := string(k[chainCodeOffset:])
+		if _, dup := seen[id]; dup {
 			return fmt.Errorf("signing key %d is a duplicate", i)
 		}
-		seen[string(k)] = struct{}{}
+		seen[id] = struct{}{}
 	}
 	return nil
 }
