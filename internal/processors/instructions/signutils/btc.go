@@ -9,6 +9,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/flare-foundation/fcc-node/pkg/btcenvelope"
+	"github.com/flare-foundation/fcc-node/pkg/processorutils"
 	publicwallets "github.com/flare-foundation/fcc-node/pkg/wallets"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/policy"
@@ -99,6 +100,12 @@ func (p *Processor) SignBTCPayment(
 		w, gerr := p.Get(publicwallets.KeyIDPair{WalletID: instr.WalletID, KeyID: keyID})
 		if gerr != nil {
 			return nil, nil, fmt.Errorf("loading key %d: %w", keyID, gerr)
+		}
+		if w.KeyType != publicwallets.BTCType {
+			return nil, nil, errors.New("key type does not allow the action")
+		}
+		if err := processorutils.CheckMatchingCosigners(dataFixed.Cosigners, w.Cosigners, dataFixed.CosignersThreshold, w.CosignersThreshold); err != nil {
+			return nil, nil, err
 		}
 		sigs, serr := w.SignBTCBatch(instr, raw, chainID)
 		if serr != nil {
