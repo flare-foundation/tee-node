@@ -51,17 +51,10 @@ func NewPMWRouter(teeNode *pnode.Node, wStorage *wallets.Storage, pStorage *poli
 	sp := signutils.NewProcessor(teeNode, wStorage, proxyURL)
 	r.RegisterInstructionProcessor(op.XRP, op.Pay, instructions.NewProcessor(sp.SignXRPLPayment, teeNode, pStorage, false))
 	r.RegisterInstructionProcessor(op.XRP, op.Reissue, instructions.NewProcessor(sp.SignXRPLPayment, teeNode, pStorage, false))
-	// Bitcoin arrives on the same route: the CSP channel dispatches through the
-	// diamond, so a settled batch reaches the machine as an ordinary
-	// TeeInstructionsSent with opType F_BTC.
+
 	r.RegisterInstructionProcessor(op.BTC, op.Pay, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, false))
 	r.RegisterInstructionProcessor(op.BTC, op.Reissue, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, false))
-	// THE SAME SIGNER, and that is the point. An escrow create, an escrow
-	// reclaim and a consolidation are ordinary batches to a machine: the same
-	// anchor in, anchor out, nonce OP_RETURN shape, over the same BIP-143
-	// sighash. `SignBTCPayment` already reads the envelope's per-input
-	// `isEscrow` flag and rebuilds the HTLC's timeout branch for a reclaim, so
-	// what was missing was only permission to be asked.
+
 	r.RegisterInstructionProcessor(op.BTC, op.EscrowCreate, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, false))
 	r.RegisterInstructionProcessor(op.BTC, op.EscrowReclaim, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, false))
 	r.RegisterInstructionProcessor(op.BTC, op.Consolidate, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, false))
