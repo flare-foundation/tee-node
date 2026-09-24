@@ -5,12 +5,16 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/address"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/htlc"
+
+	"github.com/flare-foundation/fcc-node/pkg/btcenvelope"
 )
 
 // BTCInputSignature is one machine's contribution for one input.
@@ -34,29 +38,37 @@ type BTCInputSignature struct {
 // facilitator's job, which is also why the sighash type byte is left off here.
 //
 // Every input is signed with a DIFFERENT key, at coordinates the envelope
-// carries. The witness script is DERIVED from the provisioned xpub set rather
-// than read from the envelope — that derivation is what proves the wallet owns
-// the input being spent, instead of taking the proposer's word for it.
+// carries. The witness script is derived, not read: from the envelope's signing
+// set, once the envelope is bound to the package the chain finalized, and only
+// if this machine's own published key is part of that set.
 func (w *Wallet) SignBTCBatch(instr csp.Instruction, raw []byte, chainID uint64) ([]BTCInputSignature, error) {
 	if w.SigningAlgo != BTCSignAlgo {
 		return nil, errors.New("wallet is not a bitcoin wallet")
-	}
-	// The binding first: without it nothing below can be checked, only asserted.
-	binding, err := w.BTCBindingOf()
-	if err != nil {
-		return nil, err
-	}
-	params, err := binding.Params()
-	if err != nil {
-		return nil, err
 	}
 	// Is this the proposal the chain decided on? Everything after this point
 	// trusts its contents, so this is the gate that earns it — and binding the
 	// PACKAGE means the proposer's own signature is checked here too, not only
 	// the bytes' hash.
-	env, err := instr.BindPackage(raw, chainID)
+	env, err := btcenvelope.BindPackage(instr, raw, chainID)
 	if err != nil {
 		return nil, err
+	}
+
+	// The source selects the coin level, the one step between the published
+	// key and the account that depends on the network.
+	coin, err := BTCCoinType(common.Hash(env.SourceID))
+	if err != nil {
+		return nil, err
+	}
+
+	// A machine signs only for a set it belongs to. Its signature under any
+	// other set would commit to a script that does not contain its key.
+	mine, err := w.PubKey()
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(env.ParentXpubs, func(k []byte) bool { return bytes.Equal(k, mine) }) {
+		return nil, errors.New("this machine's key is not among the envelope's signing keys")
 	}
 
 	tx, err := decodeNonWitnessTx(env.RawUnsignedTx)
@@ -68,12 +80,17 @@ func (w *Wallet) SignBTCBatch(instr csp.Instruction, raw []byte, chainID uint64)
 			len(tx.TxIn), len(env.Inputs))
 	}
 
-	// The account level is a non-hardened child of each published parent, so
-	// one published key serves every account.
-	accountXpubs, err := address.DeriveAccountXpubs(binding.ParentXpubs, env.AccountIndex, params)
+	// The coin and account levels are public steps below each published key,
+	// so the machine derives the other signers' keys exactly as they do.
+	coinXpubs, err := btcCoinXpubs(env.ParentXpubs, coin)
+	if err != nil {
+		return nil, err
+	}
+	accountXpubs, err := address.DeriveAccountXpubs(coinXpubs, env.AccountIndex, btcHDParams)
 	if err != nil {
 		return nil, fmt.Errorf("deriving account xpubs: %w", err)
 	}
+	threshold := int(env.Threshold)
 
 	prevouts := txscript.NewMultiPrevOutFetcher(nil)
 	scripts := make([][]byte, len(env.Inputs))
@@ -87,25 +104,24 @@ func (w *Wallet) SignBTCBatch(instr csp.Instruction, raw []byte, chainID uint64)
 			// commits to differs, and it is rebuilt here rather than taken from
 			// the proposal.
 			//
-			// The multisig half comes from the provisioned xpubs, exactly as an
+			// The multisig half comes from the signing set, exactly as an
 			// ordinary input's does. Only the hash, the custodian and the
-			// timeout come from the envelope, and a lie about any of them
+			// timeout come from the escrow terms, and a lie about any of them
 			// produces a script that does not hash to the output being spent —
-			// so the signature is useless rather than dangerous. The wallet
-			// still signs nothing it cannot derive.
-			witnessScript, _, derr = htlc.ForWallet(binding.ParentXpubs, env.AccountIndex, binding.Threshold, htlc.Terms{
+			// so the signature is useless rather than dangerous.
+			witnessScript, _, derr = htlc.ForWallet(coinXpubs, env.AccountIndex, threshold, htlc.Terms{
 				PreimageHash:    env.Escrow.PreimageHash,
 				CustodianPubKey: env.Escrow.CustodianPubKey,
 				Timeout:         int64(env.Escrow.Timeout),
 				Chain:           address.Chain(env.Escrow.Chain),
 				Index:           env.Escrow.Index,
-			}, params)
+			}, btcHDParams)
 			if derr != nil {
 				return nil, fmt.Errorf("rebuilding the escrow script for input %d: %w", i, derr)
 			}
 		} else {
 			_, witnessScript, _, derr = address.Derive(
-				accountXpubs, binding.Threshold, address.Chain(in.Chain), in.Index, params)
+				accountXpubs, threshold, address.Chain(in.Chain), in.Index, btcHDParams)
 			if derr != nil {
 				return nil, fmt.Errorf("deriving witness script for input %d: %w", i, derr)
 			}
@@ -136,11 +152,11 @@ func (w *Wallet) SignBTCBatch(instr csp.Instruction, raw []byte, chainID uint64)
 		if herr != nil {
 			return nil, fmt.Errorf("computing sighash for input %d: %w", i, herr)
 		}
-		sig, serr := w.SignBTCInput(env.AccountIndex, in.Chain, in.Index, sighash)
+		sig, serr := w.SignBTCInput(coin, env.AccountIndex, in.Chain, in.Index, sighash)
 		if serr != nil {
 			return nil, fmt.Errorf("signing input %d: %w", i, serr)
 		}
-		pub, perr := w.BTCPubKey(env.AccountIndex, in.Chain, in.Index)
+		pub, perr := w.BTCPubKey(coin, env.AccountIndex, in.Chain, in.Index)
 		if perr != nil {
 			return nil, fmt.Errorf("public key for input %d: %w", i, perr)
 		}

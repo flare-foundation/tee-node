@@ -8,6 +8,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/flare-foundation/fcc-node/pkg/btcenvelope"
 	publicwallets "github.com/flare-foundation/fcc-node/pkg/wallets"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/policy"
@@ -69,7 +70,7 @@ func (p *Processor) SignBTCPayment(
 	// binding that matters happens inside SignBTCBatch, against the package
 	// hash the chain finalized.
 	raw := dataFixed.AdditionalFixedMessage
-	if _, _, err := csp.SplitPackage(raw); err != nil {
+	if _, _, err := btcenvelope.SplitPackage(raw); err != nil {
 		return nil, nil, err
 	}
 

@@ -150,23 +150,3 @@ func (s *Storage) UpdateNonce(idPair publicwallets.KeyIDPair, nonce uint64) {
 		walletStatus.Nonce = nonce
 	}
 }
-
-// UpdateSettings replaces the wallet's settings blob.
-//
-// Store is insert-only and GetWallets hands out copies, so a caller holding a
-// wallet cannot persist a change to it by mutation. Settings is the one field
-// that is provisioned after the key exists — a Bitcoin key's multisig binding
-// is only known once every participant's key has been confirmed — so it needs
-// an explicit way in.
-//
-// s.RWMutex Lock should be used when calling this method.
-func (s *Storage) UpdateSettings(idPair publicwallets.KeyIDPair, walletSettings []byte) error {
-	wallet, ok := s.wallets[idPair]
-	if !ok {
-		return errors.New("wallet with given walletID and keyID does not exist")
-	}
-
-	wallet.Settings = walletSettings
-
-	return nil
-}

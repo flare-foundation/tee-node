@@ -65,9 +65,6 @@ func NewPMWRouter(teeNode *pnode.Node, wStorage *wallets.Storage, pStorage *poli
 	r.RegisterInstructionProcessor(op.BTC, op.EscrowCreate, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, false))
 	r.RegisterInstructionProcessor(op.BTC, op.EscrowReclaim, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, false))
 	r.RegisterInstructionProcessor(op.BTC, op.Consolidate, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, false))
-	// Provisions the wallet's multisig binding. Separate from KEY_GENERATE
-	// because the full xpub set does not exist until every key is confirmed.
-	r.RegisterInstructionProcessor(op.BTC, op.KeyBinding, instructions.NewProcessor(sp.ProvisionBTCBinding, teeNode, pStorage, true))
 
 	vp := vrfutils.NewProcessor(teeNode, wStorage)
 	r.RegisterInstructionProcessor(op.Wallet, op.VRF, instructions.NewProcessor(vp.ProveRandomness, teeNode, pStorage, true))

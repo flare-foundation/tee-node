@@ -1,23 +1,25 @@
 package wallets_test
 
 import (
+	"bytes"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	btcecdsa "github.com/btcsuite/btcd/btcec/v2/ecdsa"
-	"github.com/ethereum/go-ethereum/common"
-
+	"github.com/btcsuite/btcd/btcutil/base58"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
-	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/flare-foundation/fcc-node/pkg/utils"
 	"github.com/flare-foundation/fcc-node/pkg/wallets"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/wallet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func btcWallet(t *testing.T, network string) *wallets.Wallet {
+func btcWallet(t *testing.T) *wallets.Wallet {
 	t.Helper()
 	seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
 	require.NoError(t, err)
@@ -25,7 +27,6 @@ func btcWallet(t *testing.T, network string) *wallets.Wallet {
 		SigningAlgo: wallets.BTCSignAlgo,
 		KeyType:     wallets.BTCType,
 		PrivateKey:  seed,
-		Settings:    hexutil.Bytes(network),
 		Status:      &wallets.WalletStatus{},
 	}
 }
@@ -35,7 +36,7 @@ func TestGenerateProducesABIP32Seed(t *testing.T) {
 	require.NoError(t, err)
 	// A scalar would be exactly 32 bytes too, so length alone proves little —
 	// what matters is that BIP-32 accepts it as seed material.
-	_, err = hdkeychain.NewMaster(seed, &chaincfg.RegressionNetParams)
+	_, err = hdkeychain.NewMaster(seed, &chaincfg.MainNetParams)
 	require.NoError(t, err, "generated material is not a usable BIP-32 seed")
 
 	other, err := wallets.GenerateKey(wallets.BTCSignAlgo)
@@ -43,117 +44,174 @@ func TestGenerateProducesABIP32Seed(t *testing.T) {
 	assert.NotEqual(t, seed, other, "two generated seeds are identical")
 }
 
-// The published material must be an EXTENDED public key. A bare point cannot
-// derive anything, so the n-of-m address could not be built from it.
-func TestPublishedKeyIsAnExtendedPublicKey(t *testing.T) {
-	w := btcWallet(t, "regtest")
-	proof, proofErr := w.KeyExistenceProof(common0())
-	require.NoError(t, proofErr)
-	xpub := string(proof.PublicKey)
+// The published material must be the EXTENDED public key at m/87', in BIP-32's
+// standard binary serialization. A bare point cannot derive anything, and a key
+// at any other level would derive different addresses than the other key
+// holders expect.
+func TestPublishedKeyIsTheExtendedPublicKeyAtThePurposeLevel(t *testing.T) {
+	w := btcWallet(t)
+	published := publishedKeyOf(t, w)
+	require.Len(t, published, 78, "the published key is not a 78-byte BIP-32 serialization")
 
-	key, err := hdkeychain.NewKeyFromString(xpub)
-	require.NoError(t, err, "published key does not parse as an extended key")
-	assert.False(t, key.IsPrivate(), "an extended PRIVATE key was published")
-
-	// It must be usable for public derivation, which is the whole point.
-	_, err = key.Derive(0)
+	// btcd derives the same key independently, and its standard serialization
+	// must be byte for byte what the machine publishes.
+	master, err := hdkeychain.NewMaster(w.PrivateKey, &chaincfg.MainNetParams)
 	require.NoError(t, err)
+	purpose, err := master.Derive(hdkeychain.HardenedKeyStart + wallets.BTCPurpose)
+	require.NoError(t, err)
+	want, err := purpose.Neuter()
+	require.NoError(t, err)
+	assert.Equal(t, serialized(t, want), published, "the published key is not the standard serialization of m/87'")
+
+	key := parsed(t, published)
+	assert.False(t, key.IsPrivate(), "an extended PRIVATE key was published")
+	assert.Equal(t, uint8(1), key.Depth(), "the published key is not one level below the master")
+	assert.Equal(t, uint32(hdkeychain.HardenedKeyStart+wallets.BTCPurpose), key.ChildIndex(), "the published key is not m/87'")
+	assert.True(t, key.IsForNet(&chaincfg.MainNetParams), "the published key is not in the xpub serialization")
 }
 
-// The network is part of the key's identity: the same seed publishes different
-// extended keys, and therefore different addresses, on different networks.
-func TestNetworkChangesThePublishedKey(t *testing.T) {
-	seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
-	require.NoError(t, err)
+// Public derivation from the published key must reach exactly the keys the
+// machine signs with, at every coin type. This is what lets the verifier and
+// the proposer derive the wallet's addresses from published keys alone.
+func TestPublishedKeyDerivesTheSigningKeys(t *testing.T) {
+	w := btcWallet(t)
+	published := parsed(t, publishedKeyOf(t, w))
 
-	mk := func(network string) string {
-		w := &wallets.Wallet{
-			SigningAlgo: wallets.BTCSignAlgo,
-			PrivateKey:  seed,
-			Settings:    hexutil.Bytes(network),
-			Status:      &wallets.WalletStatus{},
+	var err error
+	for _, c := range []struct {
+		coin, account uint32
+		chain         uint8
+		index         uint32
+	}{
+		{0, 0, 0, 0},
+		{1, 0, 0, 0},
+		{0, 3, 1, 7},
+		{1, 2, 0, 9},
+	} {
+		k := published
+		for _, step := range []uint32{c.coin, c.account, uint32(c.chain), c.index} {
+			k, err = k.Derive(step)
+			require.NoError(t, err)
 		}
-		p, err := w.KeyExistenceProof(common0())
+		want, err := k.ECPubKey()
 		require.NoError(t, err)
 
-		return string(p.PublicKey)
+		got, err := w.BTCPubKey(c.coin, c.account, c.chain, c.index)
+		require.NoError(t, err)
+		assert.Equal(t, want.SerializeCompressed(), got,
+			"coin %d account %d chain %d index %d: the signing key is not the one the published key derives",
+			c.coin, c.account, c.chain, c.index)
 	}
-	assert.NotEqual(t, mk("regtest"), mk("mainnet"), "one seed published the same key on two networks")
+}
+
+// A new key carries no settings. confirmKey requires an empty settingsVersion
+// and settings, and the TEE signs them into the existence proof, so a key
+// generated with anything there could never be confirmed.
+func TestNewKeyHasNoSettings(t *testing.T) {
+	w, err := wallets.GenerateNewKey(wallet.IWalletKeyManagerKeyGenerate{
+		KeyType:     wallets.BTCType,
+		SigningAlgo: wallets.BTCSignAlgo,
+	})
+	require.NoError(t, err)
+
+	proof, err := w.KeyExistenceProof(common0())
+	require.NoError(t, err)
+	assert.Empty(t, proof.Settings, "a new bitcoin key carries settings")
+	assert.Equal(t, common.Hash{}, common.Hash(proof.SettingsVersion), "a new bitcoin key carries a settings version")
+}
+
+func TestCoinTypeFollowsTheSource(t *testing.T) {
+	coin, err := wallets.BTCCoinType(wallets.BTCSourceID)
+	require.NoError(t, err)
+	assert.Equal(t, uint32(0), coin, "Bitcoin is SLIP-44 coin type 0")
+
+	coin, err = wallets.BTCCoinType(wallets.BTCTestSourceID)
+	require.NoError(t, err)
+	assert.Equal(t, uint32(1), coin, "test networks are SLIP-44 coin type 1")
+
+	for _, source := range []string{"XRP", "DOGE", "testDOGE", ""} {
+		_, err := wallets.BTCCoinType(utils.ToHash(source))
+		assert.Error(t, err, "source %q was accepted as a bitcoin source", source)
+	}
 }
 
 func TestDerivationIsDeterministicAndPathSensitive(t *testing.T) {
-	w := btcWallet(t, "regtest")
+	w := btcWallet(t)
 
-	a, err := w.BTCPubKey(0, 0, 0)
+	a, err := w.BTCPubKey(0, 0, 0, 0)
 	require.NoError(t, err)
-	again, err := w.BTCPubKey(0, 0, 0)
+	again, err := w.BTCPubKey(0, 0, 0, 0)
 	require.NoError(t, err)
 	assert.Equal(t, a, again, "derivation is not deterministic")
 
 	for _, c := range []struct {
-		name    string
-		account uint32
-		chain   uint8
-		index   uint32
+		name          string
+		coin, account uint32
+		chain         uint8
+		index         uint32
 	}{
-		{"different account", 1, 0, 0},
-		{"different chain", 0, 1, 0},
-		{"different index", 0, 0, 1},
+		{"different coin type", 1, 0, 0, 0},
+		{"different account", 0, 1, 0, 0},
+		{"different chain", 0, 0, 1, 0},
+		{"different index", 0, 0, 0, 1},
 	} {
-		other, err := w.BTCPubKey(c.account, c.chain, c.index)
+		other, err := w.BTCPubKey(c.coin, c.account, c.chain, c.index)
 		require.NoError(t, err, c.name)
 		assert.NotEqual(t, a, other, "%s produced the same key", c.name)
 	}
 }
 
-// The path arrives inside a proposal, so it is untrusted. Steering derivation
-// into the hardened range would silently change what the path means.
+// The coordinates arrive inside an envelope, so they are untrusted. Steering
+// derivation into the hardened range would silently change what the path means.
 func TestDerivationRejectsOutOfRangeCoordinates(t *testing.T) {
-	w := btcWallet(t, "regtest")
+	w := btcWallet(t)
 
-	_, err := w.BTCPubKey(hdkeychain.HardenedKeyStart, 0, 0)
+	_, err := w.BTCPubKey(hdkeychain.HardenedKeyStart, 0, 0, 0)
+	assert.Error(t, err, "a hardened coin type was accepted")
+
+	_, err = w.BTCPubKey(0, hdkeychain.HardenedKeyStart, 0, 0)
 	assert.Error(t, err, "a hardened account index was accepted")
 
-	_, err = w.BTCPubKey(0, 0, hdkeychain.HardenedKeyStart)
+	_, err = w.BTCPubKey(0, 0, 0, hdkeychain.HardenedKeyStart)
 	assert.Error(t, err, "a hardened address index was accepted")
 
-	_, err = w.BTCPubKey(0, 2, 0)
+	_, err = w.BTCPubKey(0, 0, 2, 0)
 	assert.Error(t, err, "chain 2 was accepted; only 0 and 1 exist")
 }
 
 func TestSignBTCInputProducesAVerifiableSignature(t *testing.T) {
-	w := btcWallet(t, "regtest")
+	w := btcWallet(t)
 	sighash := make([]byte, 32)
 	for i := range sighash {
 		sighash[i] = byte(i)
 	}
 
-	sig, err := w.SignBTCInput(0, 0, 0, sighash)
+	sig, err := w.SignBTCInput(1, 0, 0, 0, sighash)
 	require.NoError(t, err)
 	require.NotEmpty(t, sig)
 
-	pub, err := w.BTCPubKey(0, 0, 0)
+	pub, err := w.BTCPubKey(1, 0, 0, 0)
 	require.NoError(t, err)
 	require.NoError(t, verifyDER(sig, sighash, pub), "signature does not verify under the derived key")
 
 	// A signature from one path must not verify under another.
-	otherPub, err := w.BTCPubKey(0, 1, 0)
+	otherPub, err := w.BTCPubKey(0, 0, 0, 0)
 	require.NoError(t, err)
-	assert.Error(t, verifyDER(sig, sighash, otherPub), "signature verified under the wrong derived key")
+	assert.Error(t, verifyDER(sig, sighash, otherPub), "signature verified under the key of another coin type")
 }
 
 // A sighash is already a double SHA-256; anything else is a caller error.
 func TestSignBTCInputRejectsAMalformedSighash(t *testing.T) {
-	w := btcWallet(t, "regtest")
-	_, err := w.SignBTCInput(0, 0, 0, []byte{0x01})
+	w := btcWallet(t)
+	_, err := w.SignBTCInput(0, 0, 0, 0, []byte{0x01})
 	assert.Error(t, err, "a 1-byte sighash was accepted")
 }
 
 func TestNonBTCWalletRefusesBTCOperations(t *testing.T) {
 	w := &wallets.Wallet{SigningAlgo: wallets.XRPSignAlgo, PrivateKey: make([]byte, 32)}
-	_, err := w.SignBTCInput(0, 0, 0, make([]byte, 32))
+	_, err := w.SignBTCInput(0, 0, 0, 0, make([]byte, 32))
 	assert.Error(t, err)
-	_, err = w.BTCPubKey(0, 0, 0)
+	_, err = w.BTCPubKey(0, 0, 0, 0)
 	assert.Error(t, err)
 }
 
@@ -178,52 +236,33 @@ func verifyDER(sig, msg, pubKey []byte) error {
 	return nil
 }
 
-// xpubOf is the published extended key, or a failed test. main made
-// KeyExistenceProof fallible; these call sites only ever want the key.
-func xpubOf(t *testing.T, w *wallets.Wallet) string {
+// publishedKeyOf is the key the machine publishes, or a failed test.
+func publishedKeyOf(t *testing.T, w *wallets.Wallet) []byte {
 	t.Helper()
 	p, err := w.KeyExistenceProof(common.Address{})
 	require.NoError(t, err)
 
-	return string(p.PublicKey)
+	return p.PublicKey
+}
+
+// serialized is an extended key in BIP-32's binary serialization, as btcd
+// writes it: its base58 form is those 78 bytes followed by a 4-byte checksum.
+func serialized(t *testing.T, k *hdkeychain.ExtendedKey) []byte {
+	t.Helper()
+	raw := base58.Decode(k.String())
+	require.Len(t, raw, 82)
+	return raw[:78]
+}
+
+// parsed reads a key in BIP-32's binary serialization with btcd's own parser,
+// independently of the machine's.
+func parsed(t *testing.T, b []byte) *hdkeychain.ExtendedKey {
+	t.Helper()
+	payload := append(bytes.Clone(b), chainhash.DoubleHashB(b)[:4]...)
+	k, err := hdkeychain.NewKeyFromString(base58.Encode(payload))
+	require.NoError(t, err, "the published key does not parse as a BIP-32 extended key")
+	return k
 }
 
 // common0 is the zero TEE id; KeyExistenceProof only echoes it back.
 func common0() common.Address { return common.Address{} }
-
-// The network is part of a key's identity, not a formatting detail: the same
-// seed publishes a different extended key on mainnet and testnet, and an
-// address derived under the wrong parameters is simply a different address.
-//
-// This is the property behind a real defect — keys published in the mainnet
-// form because nothing seeded the network before the xpub was published, after
-// which every derivation against another network failed on the version byte.
-func TestPublishedKeyIsNetworkSpecific(t *testing.T) {
-	seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
-	require.NoError(t, err)
-
-	sameSeed := func(network string) *wallets.Wallet {
-		return &wallets.Wallet{
-			SigningAlgo: wallets.BTCSignAlgo,
-			KeyType:     wallets.BTCType,
-			PrivateKey:  seed,
-			Settings:    hexutil.Bytes(network),
-			Status:      &wallets.WalletStatus{},
-		}
-	}
-
-	// One seed, two networks: the form differs and so does the key.
-	main := xpubOf(t, sameSeed("mainnet"))
-	regSame := xpubOf(t, sameSeed("regtest"))
-
-	require.True(t, strings.HasPrefix(main, "xpub"), "mainnet publishes an xpub, got %.4s", main)
-	require.True(t, strings.HasPrefix(regSame, "tpub"), "test networks publish a tpub, got %.4s", regSame)
-	require.NotEqual(t, main, regSame, "one seed must not publish the same key on two networks")
-
-	// And the form follows the network for an independently generated key too,
-	// so this is a property of the network rather than of this seed.
-	require.True(t, strings.HasPrefix(
-		xpubOf(t, btcWallet(t, "mainnet")), "xpub"))
-	require.True(t, strings.HasPrefix(
-		xpubOf(t, btcWallet(t, "signet")), "tpub"))
-}
