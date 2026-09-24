@@ -17,10 +17,13 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/signing/signer"
 )
 
-// loadPrivateKeys fetches and validates private keys for the given keyIDs.
-// Must be called with the storage read lock held.
-func loadPrivateKeys(storage *walletstorage.Storage, walletID [32]byte, keyIDs []uint64, dataFixed *instruction.DataFixed) ([]*ecdsa.PrivateKey, error) {
-	privateKeys := make([]*ecdsa.PrivateKey, 0, len(keyIDs))
+// loadKeys fetches the keys for the given keyIDs and checks that each has the
+// key type and signing algorithm the action needs, and the instruction's
+// cosigners. Must be called with the storage read lock held.
+//
+// The keys are copies, so what is done with them afterwards needs no lock.
+func loadKeys(storage *walletstorage.Storage, walletID [32]byte, keyIDs []uint64, dataFixed *instruction.DataFixed, keyType, signingAlgo common.Hash) ([]*wallets.Wallet, error) {
+	keys := make([]*wallets.Wallet, 0, len(keyIDs))
 	for _, keyID := range keyIDs {
 		idPair := wallets.KeyIDPair{WalletID: common.Hash(walletID), KeyID: keyID}
 		key, err := storage.Get(idPair)
@@ -28,16 +31,25 @@ func loadPrivateKeys(storage *walletstorage.Storage, walletID [32]byte, keyIDs [
 			return nil, err
 		}
 
-		if key.KeyType != wallets.XRPType {
+		if key.KeyType != keyType {
 			return nil, errors.New("key type does not allow the action")
 		}
-		if key.SigningAlgo != wallets.XRPSignAlgo {
+		if key.SigningAlgo != signingAlgo {
 			return nil, errors.New("key's signing algorithm does not allow the action")
 		}
 		if err := processorutils.CheckMatchingCosigners(dataFixed.Cosigners, key.Cosigners, dataFixed.CosignersThreshold, key.CosignersThreshold); err != nil {
 			return nil, err
 		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
 
+// xrplPrivateKeys reads each key as the secp256k1 scalar an XRPL signature is
+// made with.
+func xrplPrivateKeys(keys []*wallets.Wallet) ([]*ecdsa.PrivateKey, error) {
+	privateKeys := make([]*ecdsa.PrivateKey, 0, len(keys))
+	for _, key := range keys {
 		sk, err := crypto.ToECDSA(key.PrivateKey)
 		if err != nil {
 			return nil, err
@@ -47,9 +59,9 @@ func loadPrivateKeys(storage *walletstorage.Storage, walletID [32]byte, keyIDs [
 	return privateKeys, nil
 }
 
-// buildSignedTx constructs and signs a multisig XRPL transaction for the given
-// fee schedule try index.
-func buildSignedTx(inst payments.ITeePaymentsPaymentInstructionMessage, privateKeys []*ecdsa.PrivateKey, try int) (map[string]any, error) {
+// buildSignedXRPLTx constructs and signs a multisig XRPL transaction for the
+// given fee schedule try index.
+func buildSignedXRPLTx(inst payments.ITeePaymentsPaymentInstructionMessage, privateKeys []*ecdsa.PrivateKey, try int) (map[string]any, error) {
 	tx, err := xrpl.PaymentTxFromInstruction(inst, try)
 	if err != nil {
 		return nil, err

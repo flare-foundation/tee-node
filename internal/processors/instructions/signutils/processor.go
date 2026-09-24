@@ -14,7 +14,10 @@ import (
 	"github.com/flare-foundation/fcc-node/internal/router/queue"
 	"github.com/flare-foundation/fcc-node/internal/settings"
 	"github.com/flare-foundation/fcc-node/internal/wallets"
+	"github.com/flare-foundation/fcc-node/pkg/btcenvelope"
 	"github.com/flare-foundation/fcc-node/pkg/types"
+	publicwallets "github.com/flare-foundation/fcc-node/pkg/wallets"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/logger"
 	"github.com/flare-foundation/go-flare-common/pkg/policy"
 	csigning "github.com/flare-foundation/go-flare-common/pkg/signing"
@@ -51,7 +54,7 @@ func (p *Processor) SignXRPLPayment(
 	_ []common.Address,
 	_ *policy.SigningPolicy,
 ) ([]byte, []byte, error) {
-	inst, err := types.ParsePaymentInstruction(dataFixed)
+	inst, err := types.ParseXRPLPaymentInstruction(dataFixed)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,15 +87,19 @@ func (p *Processor) SignXRPLPayment(
 	}
 
 	p.RLock()
-	privateKeys, err := loadPrivateKeys(p.Storage, inst.WalletId, keyIDs, dataFixed)
+	keys, err := loadKeys(p.Storage, inst.WalletId, keyIDs, dataFixed, publicwallets.XRPType, publicwallets.XRPSignAlgo)
 	p.RUnlock()
+	if err != nil {
+		return nil, nil, err
+	}
+	privateKeys, err := xrplPrivateKeys(keys)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	signedTxs := make(types.XRPSignResponse, len(entries))
 	for i := range entries {
-		signedTxs[i], err = buildSignedTx(inst, privateKeys, i)
+		signedTxs[i], err = buildSignedXRPLTx(inst, privateKeys, i)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -184,4 +191,103 @@ func (p *Processor) SignXRPLPayment(
 	}
 
 	return []byte{}, nil, nil
+}
+
+// SignBTCPayment signs a settled CSP batch.
+//
+// Two payloads arrive together and neither is sufficient alone. OriginalMessage
+// is what the CHAIN decided — account, sequence position, attempt, anchor,
+// nonce, proposal hash — and it is small and finalized. AdditionalFixedMessage
+// is the envelope the data providers fetched from the DAL, carrying the
+// transaction itself, and it is large and untrusted. The proposal hash is what
+// joins them, and CheckBTCBatch refuses to proceed unless it does.
+//
+// Unlike the XRPL path there is no fee schedule and no delayed re-signing:
+// Bitcoin escalates fees through the fee-bumper's P2A child RBF, so a batch is
+// signed exactly once per attempt.
+//
+// Every key checks the batch at both Threshold and End, since End reports
+// whether the Threshold step went through; only Threshold signs it.
+func (p *Processor) SignBTCPayment(
+	ctx context.Context,
+	submissionTag types.SubmissionTag,
+	dataFixed *instruction.DataFixed,
+	_ []hexutil.Bytes,
+	_ []common.Address,
+	_ *policy.SigningPolicy,
+) ([]byte, []byte, error) {
+	instr, err := csp.DecodeInstruction(dataFixed.OriginalMessage)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(dataFixed.AdditionalFixedMessage) == 0 {
+		return nil, nil, errors.New("no proposal envelope was attached to the instruction")
+	}
+	// AdditionalFixedMessage carries the PACKAGE the relay client fetched. It is
+	// only split here, to fail early and legibly on obvious rubbish; the binding
+	// that matters happens in CheckBTCBatch, against the package hash the chain
+	// finalized, signature included.
+	raw := dataFixed.AdditionalFixedMessage
+	if _, _, err := btcenvelope.SplitPackage(raw); err != nil {
+		return nil, nil, err
+	}
+
+	teeID := p.TeeID()
+	keyIDs := instr.KeysFor(teeID)
+	if len(keyIDs) == 0 {
+		return nil, nil, errors.New("no keys for signing")
+	}
+
+	chainID, err := p.ChainID()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Timeout check before touching key material: an expired context means the
+	// quorum has moved on, and signing anyway only produces a signature nobody
+	// will collect.
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	p.RLock()
+	keys, err := loadKeys(p.Storage, instr.WalletID, keyIDs, dataFixed, publicwallets.BTCType, publicwallets.BTCSignAlgo)
+	p.RUnlock()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	batches := make([]*publicwallets.BTCBatch, len(keys))
+	for i, w := range keys {
+		if batches[i], err = w.CheckBTCBatch(instr, raw, chainID); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	switch submissionTag {
+	case types.Threshold:
+	case types.End:
+		return []byte{}, nil, nil
+	default:
+		return nil, nil, errors.New("unexpected submission tag")
+	}
+
+	resp := types.BTCSignResponse{Txid: instr.Txid}
+	for i, w := range keys {
+		sigs, serr := w.SignBTCBatch(ctx, batches[i])
+		if serr != nil {
+			return nil, nil, serr
+		}
+		for _, s := range sigs {
+			resp.Signatures = append(resp.Signatures, types.BTCSignatureResponse{
+				KeyID: w.KeyID, Index: s.Index, Signature: s.Signature, PubKey: s.PubKey,
+			})
+		}
+	}
+
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encoding signature set: %w", err)
+	}
+	return encoded, nil, nil
 }

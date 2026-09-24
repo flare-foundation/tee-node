@@ -1,6 +1,7 @@
 package signutils_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
@@ -15,13 +16,18 @@ import (
 	"github.com/flare-foundation/fcc-node/internal/settings"
 	"github.com/flare-foundation/fcc-node/internal/testutils"
 	walletstorage "github.com/flare-foundation/fcc-node/internal/wallets"
+	"github.com/flare-foundation/fcc-node/pkg/btcenvelope"
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	wallets "github.com/flare-foundation/fcc-node/pkg/wallets"
 
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
+	"github.com/btcsuite/btcd/wire"
+	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/flare-foundation/go-flare-common/pkg/abicoder"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/random"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
@@ -36,7 +42,7 @@ import (
 var mockWalletID = common.HexToHash("0xabcdef")
 var mockKeyID = uint64(1)
 
-func TestSignPaymentTransaction(t *testing.T) {
+func TestSignXRPLPaymentTransaction(t *testing.T) {
 	testNode, pStorage, wStorage := testutils.Setup(t)
 
 	numVoters, randSeed, epochID := 100, int64(12345), uint32(1)
@@ -81,8 +87,8 @@ func TestSignPaymentTransaction(t *testing.T) {
 	})
 }
 
-// signXRPLTestSetup provides common setup and helpers for XRP signing tests
-type signXRPLTestSetup struct {
+// signTestSetup provides common setup and helpers for XRP signing tests
+type signTestSetup struct {
 	testNode  *node.Node
 	wStorage  *walletstorage.Storage
 	teeID     common.Address
@@ -91,12 +97,12 @@ type signXRPLTestSetup struct {
 	processor signutils.Processor
 }
 
-func setupSignXRPLTest(t *testing.T) *signXRPLTestSetup {
+func setupSignTest(t *testing.T) *signTestSetup {
 	t.Helper()
 
 	testNode, _, wStorage := testutils.Setup(t)
 
-	return &signXRPLTestSetup{
+	return &signTestSetup{
 		testNode:  testNode,
 		wStorage:  wStorage,
 		teeID:     testNode.TeeID(),
@@ -107,7 +113,7 @@ func setupSignXRPLTest(t *testing.T) *signXRPLTestSetup {
 }
 
 // createWallet stores a wallet with provided parameters in storage
-func (s *signXRPLTestSetup) createWallet(t *testing.T, keyID uint64, keyType, algo common.Hash, cosigners []common.Address, cosignersThreshold uint64) *wallets.Wallet {
+func (s *signTestSetup) createWallet(t *testing.T, keyID uint64, keyType, algo common.Hash, cosigners []common.Address, cosignersThreshold uint64) *wallets.Wallet {
 	t.Helper()
 
 	sk, err := wallets.GenerateKey(algo)
@@ -137,16 +143,16 @@ func (s *signXRPLTestSetup) createWallet(t *testing.T, keyID uint64, keyType, al
 	return wal
 }
 
-// buildPaymentInstruction creates an instruction.DataFixed using provided tee/key pairs and cosigner data.
+// buildXRPLPayment creates an instruction.DataFixed using provided tee/key pairs and cosigner data.
 // If feeSchedule is nil, a single-entry 100%-of-MaxFee schedule with no delay is used.
-func (s *signXRPLTestSetup) buildPaymentInstruction(t *testing.T, teeKeyPairs []payments.TeeIdKeyIdPair, cosigners []common.Address, cosignerThreshold uint64, feeSchedule []byte) *instruction.DataFixed {
+func (s *signTestSetup) buildXRPLPayment(t *testing.T, teeKeyPairs []payments.TeeIdKeyIdPair, cosigners []common.Address, cosignerThreshold uint64, feeSchedule []byte) *instruction.DataFixed {
 	t.Helper()
-	return s.buildPaymentInstructionTo(t, "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", teeKeyPairs, cosigners, cosignerThreshold, feeSchedule)
+	return s.buildXRPLPaymentTo(t, "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe", teeKeyPairs, cosigners, cosignerThreshold, feeSchedule)
 }
 
-// buildPaymentInstructionTo is buildPaymentInstruction with an explicit recipient
+// buildXRPLPaymentTo is buildXRPLPayment with an explicit recipient
 // address, so callers can exercise classic (r...) and X-address (X.../T...) forms.
-func (s *signXRPLTestSetup) buildPaymentInstructionTo(t *testing.T, recipient string, teeKeyPairs []payments.TeeIdKeyIdPair, cosigners []common.Address, cosignerThreshold uint64, feeSchedule []byte) *instruction.DataFixed {
+func (s *signTestSetup) buildXRPLPaymentTo(t *testing.T, recipient string, teeKeyPairs []payments.TeeIdKeyIdPair, cosigners []common.Address, cosignerThreshold uint64, feeSchedule []byte) *instruction.DataFixed {
 	t.Helper()
 
 	if feeSchedule == nil {
@@ -202,9 +208,9 @@ func startMockResultServer(t *testing.T) (*settings.ProxyURLMutex, <-chan *types
 	return proxyMux, ch
 }
 
-// signersCountFromResponse returns the number of signers in the last transaction
+// xrplSignersCountFromResponse returns the number of signers in the last transaction
 // of the goroutine-posted response (a JSON array of XRPL transactions).
-func signersCountFromResponse(t *testing.T, resp *types.ActionResponse) int {
+func xrplSignersCountFromResponse(t *testing.T, resp *types.ActionResponse) int {
 	t.Helper()
 	var txs types.XRPSignResponse
 	require.NoError(t, json.Unmarshal(resp.Result.Data, &txs))
@@ -218,9 +224,9 @@ func signersCountFromResponse(t *testing.T, resp *types.ActionResponse) int {
 	return len(signers)
 }
 
-// requireValidSignatures asserts that every signer entry in every transaction
+// requireValidXRPLSignatures asserts that every signer entry in every transaction
 // carries a cryptographically valid XRPL multisig signature.
-func requireValidSignatures(t *testing.T, txs types.XRPSignResponse) {
+func requireValidXRPLSignatures(t *testing.T, txs types.XRPSignResponse) {
 	t.Helper()
 	for i, tx := range txs {
 		signersAny, ok := tx["Signers"].([]any)
@@ -238,9 +244,9 @@ func requireValidSignatures(t *testing.T, txs types.XRPSignResponse) {
 	}
 }
 
-// requireSignedByWallets asserts that every wallet's XRPL address appears as a
+// requireXRPLSignedByWallets asserts that every wallet's XRPL address appears as a
 // signer in every transaction in txs.
-func requireSignedByWallets(t *testing.T, txs types.XRPSignResponse, wals []*wallets.Wallet) {
+func requireXRPLSignedByWallets(t *testing.T, txs types.XRPSignResponse, wals []*wallets.Wallet) {
 	t.Helper()
 	expectedAddrs := make([]string, len(wals))
 	for i, wal := range wals {
@@ -270,12 +276,12 @@ func requireSignedByWallets(t *testing.T, txs types.XRPSignResponse, wals []*wal
 
 // Basic XRP Payment Signing Success
 func TestSignXRPLBasicSuccess(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 	wal := setup.createWallet(t, 1, wallets.XRPType, wallets.XRPSignAlgo, []common.Address{}, 0)
 
 	proxyMux, responses := startMockResultServer(t)
 	proc := signutils.NewProcessor(setup.testNode, setup.wStorage, proxyMux)
-	instr := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
+	instr := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
 
 	result, status, err := proc.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.NoError(t, err)
@@ -284,11 +290,11 @@ func TestSignXRPLBasicSuccess(t *testing.T) {
 
 	select {
 	case resp := <-responses:
-		require.GreaterOrEqual(t, signersCountFromResponse(t, resp), 1)
+		require.GreaterOrEqual(t, xrplSignersCountFromResponse(t, resp), 1)
 		var txs types.XRPSignResponse
 		require.NoError(t, json.Unmarshal(resp.Result.Data, &txs))
-		requireValidSignatures(t, txs)
-		requireSignedByWallets(t, txs, []*wallets.Wallet{wal})
+		requireValidXRPLSignatures(t, txs)
+		requireXRPLSignedByWallets(t, txs, []*wallets.Wallet{wal})
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for goroutine to post signed transaction")
 	}
@@ -298,7 +304,7 @@ func TestSignXRPLBasicSuccess(t *testing.T) {
 // embedded DestinationTag, and the signatures must remain valid over the
 // resulting tagged transaction.
 func TestSignXRPLPaymentToXAddress(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 	wal := setup.createWallet(t, 1, wallets.XRPType, wallets.XRPSignAlgo, []common.Address{}, 0)
 
 	const classicRecipient = "rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe"
@@ -310,7 +316,7 @@ func TestSignXRPLPaymentToXAddress(t *testing.T) {
 
 	proxyMux, responses := startMockResultServer(t)
 	proc := signutils.NewProcessor(setup.testNode, setup.wStorage, proxyMux)
-	instr := setup.buildPaymentInstructionTo(t, xRecipient,
+	instr := setup.buildXRPLPaymentTo(t, xRecipient,
 		[]payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
 
 	_, _, err = proc.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
@@ -328,8 +334,8 @@ func TestSignXRPLPaymentToXAddress(t *testing.T) {
 			require.Equal(t, float64(destinationTag), tx["DestinationTag"],
 				"tx[%d]: DestinationTag must equal the tag embedded in the X-address", i)
 		}
-		requireValidSignatures(t, txs)
-		requireSignedByWallets(t, txs, []*wallets.Wallet{wal})
+		requireValidXRPLSignatures(t, txs)
+		requireXRPLSignedByWallets(t, txs, []*wallets.Wallet{wal})
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for goroutine to post signed transaction")
 	}
@@ -338,12 +344,12 @@ func TestSignXRPLPaymentToXAddress(t *testing.T) {
 // A recipient that is neither a classic (r...) nor an X-address (X.../T...) must
 // be rejected at signing time rather than producing a transaction.
 func TestSignXRPLPaymentRejectsInvalidRecipient(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 	setup.createWallet(t, 1, wallets.XRPType, wallets.XRPSignAlgo, []common.Address{}, 0)
 
 	proxyMux, _ := startMockResultServer(t)
 	proc := signutils.NewProcessor(setup.testNode, setup.wStorage, proxyMux)
-	instr := setup.buildPaymentInstructionTo(t, "zNotAValidXRPAddress",
+	instr := setup.buildXRPLPaymentTo(t, "zNotAValidXRPAddress",
 		[]payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
 
 	_, _, err := proc.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
@@ -352,12 +358,12 @@ func TestSignXRPLPaymentRejectsInvalidRecipient(t *testing.T) {
 
 // rippled rejects a payment to the zero account (temDST_NEEDED), so it must not be signed.
 func TestSignXRPLPaymentRejectsZeroAccountRecipient(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 	setup.createWallet(t, 1, wallets.XRPType, wallets.XRPSignAlgo, []common.Address{}, 0)
 
 	proxyMux, _ := startMockResultServer(t)
 	proc := signutils.NewProcessor(setup.testNode, setup.wStorage, proxyMux)
-	instr := setup.buildPaymentInstructionTo(t, "rrrrrrrrrrrrrrrrrrrrrhoLvTp",
+	instr := setup.buildXRPLPaymentTo(t, "rrrrrrrrrrrrrrrrrrrrrhoLvTp",
 		[]payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
 
 	_, _, err := proc.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
@@ -366,25 +372,25 @@ func TestSignXRPLPaymentRejectsZeroAccountRecipient(t *testing.T) {
 
 // Multi-Key Multisig Signing
 func TestSignXRPLMultiKeyMultisig(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 	wal1 := setup.createWallet(t, 1, wallets.XRPType, wallets.XRPSignAlgo, []common.Address{}, 0)
 	wal2 := setup.createWallet(t, 2, wallets.XRPType, wallets.XRPSignAlgo, []common.Address{}, 0)
 
 	proxyMux, responses := startMockResultServer(t)
 	proc := signutils.NewProcessor(setup.testNode, setup.wStorage, proxyMux)
 	pairs := []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}, {TeeId: setup.teeID, KeyId: 2}}
-	instr := setup.buildPaymentInstruction(t, pairs, nil, 0, nil)
+	instr := setup.buildXRPLPayment(t, pairs, nil, 0, nil)
 
 	_, _, err := proc.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.NoError(t, err)
 
 	select {
 	case resp := <-responses:
-		require.Equal(t, 2, signersCountFromResponse(t, resp))
+		require.Equal(t, 2, xrplSignersCountFromResponse(t, resp))
 		var txs types.XRPSignResponse
 		require.NoError(t, json.Unmarshal(resp.Result.Data, &txs))
-		requireValidSignatures(t, txs)
-		requireSignedByWallets(t, txs, []*wallets.Wallet{wal1, wal2})
+		requireValidXRPLSignatures(t, txs)
+		requireXRPLSignedByWallets(t, txs, []*wallets.Wallet{wal1, wal2})
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for goroutine to post signed transaction")
 	}
@@ -392,7 +398,7 @@ func TestSignXRPLMultiKeyMultisig(t *testing.T) {
 
 // Cosigner Validation and Threshold Enforcement
 func TestSignXRPLCosignerValidationThreshold(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 
 	cos1Priv, _ := crypto.GenerateKey()
 	cos2Priv, _ := crypto.GenerateKey()
@@ -400,13 +406,13 @@ func TestSignXRPLCosignerValidationThreshold(t *testing.T) {
 	wal := setup.createWallet(t, 1, wallets.XRPType, wallets.XRPSignAlgo, []common.Address{crypto.PubkeyToAddress(cos1Priv.PublicKey), crypto.PubkeyToAddress(cos2Priv.PublicKey), crypto.PubkeyToAddress(cos3Priv.PublicKey)}, 2)
 
 	// Instruction with only 1 cosigner -> should fail
-	instr := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, wal.Cosigners[:1], 1, nil)
+	instr := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, wal.Cosigners[:1], 1, nil)
 	_, _, err := setup.processor.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "the number of provided cosigners does not match the number of saved cosigners")
 
 	// Instruction with 3 cosigners, but threshold is 1 -> should fail
-	instr = setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, wal.Cosigners, 1, nil)
+	instr = setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, wal.Cosigners, 1, nil)
 	_, _, err = setup.processor.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "the threshold of provided cosigners does not match the threshold of saved cosigners")
@@ -414,17 +420,17 @@ func TestSignXRPLCosignerValidationThreshold(t *testing.T) {
 	// Instruction with 3 cosigners and threshold 2 -> should pass
 	proxyMux, responses := startMockResultServer(t)
 	proc := signutils.NewProcessor(setup.testNode, setup.wStorage, proxyMux)
-	instrOK := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, wal.Cosigners, 2, nil)
+	instrOK := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, wal.Cosigners, 2, nil)
 	_, _, err = proc.SignXRPLPayment(context.Background(), types.Threshold, instrOK, nil, nil, nil)
 	require.NoError(t, err)
 
 	select {
 	case resp := <-responses:
-		require.GreaterOrEqual(t, signersCountFromResponse(t, resp), 1)
+		require.GreaterOrEqual(t, xrplSignersCountFromResponse(t, resp), 1)
 		var txs types.XRPSignResponse
 		require.NoError(t, json.Unmarshal(resp.Result.Data, &txs))
-		requireValidSignatures(t, txs)
-		requireSignedByWallets(t, txs, []*wallets.Wallet{wal})
+		requireValidXRPLSignatures(t, txs)
+		requireXRPLSignedByWallets(t, txs, []*wallets.Wallet{wal})
 	case <-time.After(2 * time.Second):
 		t.Fatal("timeout waiting for goroutine to post signed transaction")
 	}
@@ -432,9 +438,9 @@ func TestSignXRPLCosignerValidationThreshold(t *testing.T) {
 
 // Invalid Payment Instruction Parsing
 func TestSignXRPLInvalidInstructionParsing(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 
-	instr := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
+	instr := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
 	instr.OriginalMessage = []byte{0x01, 0x02}
 
 	_, _, err := setup.processor.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
@@ -444,19 +450,19 @@ func TestSignXRPLInvalidInstructionParsing(t *testing.T) {
 
 // Invalid Key Type Rejection and Invalid Signing Algorithm Rejection
 func TestSignXRPLInvalidKeyTypeAlgoRejection(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 
 	// EVM type with XRP algo -> should fail on key type
 	setup.createWallet(t, 1, wallets.EVMType, wallets.XRPSignAlgo, []common.Address{}, 0)
-	instr := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
+	instr := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
 	_, _, err := setup.processor.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "key type")
 
 	// XRP type with EVM algo -> should fail on signing algo
-	setup = setupSignXRPLTest(t)
+	setup = setupSignTest(t)
 	setup.createWallet(t, 2, wallets.XRPType, wallets.EVMSignAlgo, []common.Address{}, 0)
-	instr2 := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 2}}, nil, 0, nil)
+	instr2 := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 2}}, nil, 0, nil)
 	_, _, err = setup.processor.SignXRPLPayment(context.Background(), types.Threshold, instr2, nil, nil, nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "algorithm")
@@ -464,9 +470,9 @@ func TestSignXRPLInvalidKeyTypeAlgoRejection(t *testing.T) {
 
 // Wallet Not Found Error
 func TestSignXRPLWalletNotFound(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 
-	instr := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 999}}, nil, 0, nil)
+	instr := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 999}}, nil, 0, nil)
 	_, _, err := setup.processor.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.Error(t, err)
 	require.Equal(t, walletstorage.ErrWalletNonExistent, err)
@@ -474,11 +480,11 @@ func TestSignXRPLWalletNotFound(t *testing.T) {
 
 // TEE ID Mismatch Handling
 func TestSignXRPLTeeIDMismatchNoKeysForSigning(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 
 	setup.createWallet(t, 1, wallets.XRPType, wallets.XRPSignAlgo, []common.Address{}, 0)
 	otherTEE := common.HexToAddress("0x1234567890123456789012345678901234567890")
-	instr := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: otherTEE, KeyId: 1}}, nil, 0, nil)
+	instr := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: otherTEE, KeyId: 1}}, nil, 0, nil)
 
 	_, _, err := setup.processor.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.Error(t, err)
@@ -487,10 +493,10 @@ func TestSignXRPLTeeIDMismatchNoKeysForSigning(t *testing.T) {
 
 // Invalid XRP Payment Parameters (hits xrpl.CheckNativePayment error)
 func TestSignXRPLInvalidXRPParameters(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 	setup.createWallet(t, 1, wallets.XRPType, wallets.XRPSignAlgo, []common.Address{}, 0)
 
-	instr := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
+	instr := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
 
 	instr.OriginalMessage = testutils.BuildMockPaymentOriginalMessage(
 		t, setup.walletID, setup.teeID, 1, 0, 10, []byte{0x27, 0x10, 0x00, 0x00},
@@ -513,7 +519,7 @@ func TestSignXRPLInvalidXRPParameters(t *testing.T) {
 // multiple entries causes the goroutine to post an intermediate result followed
 // by a final result after the scheduled delay.
 func TestSignXRPLMultiEntryScheduleWithDelay(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 	wal := setup.createWallet(t, 1, wallets.XRPType, wallets.XRPSignAlgo, []common.Address{}, 0)
 
 	proxyMux, responses := startMockResultServer(t)
@@ -524,7 +530,7 @@ func TestSignXRPLMultiEntryScheduleWithDelay(t *testing.T) {
 	//   Entry 1: 100% of MaxFee (10000 BIPS = 0x2710), 1s delay → posted after 1s
 	feeSchedule := []byte{0x13, 0x88, 0x00, 0x00, 0x27, 0x10, 0x00, 0x01}
 
-	instr := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, feeSchedule)
+	instr := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, feeSchedule)
 
 	start := time.Now()
 	result, status, err := proc.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
@@ -543,8 +549,8 @@ func TestSignXRPLMultiEntryScheduleWithDelay(t *testing.T) {
 	var firstTxs types.XRPSignResponse
 	require.NoError(t, json.Unmarshal(firstResp.Result.Data, &firstTxs))
 	require.Len(t, firstTxs, 1, "first response must contain exactly 1 transaction")
-	requireValidSignatures(t, firstTxs)
-	requireSignedByWallets(t, firstTxs, []*wallets.Wallet{wal})
+	requireValidXRPLSignatures(t, firstTxs)
+	requireXRPLSignedByWallets(t, firstTxs, []*wallets.Wallet{wal})
 
 	// Second response: final (status=1), arrives after the 1s delay on entry 1.
 	var secondResp *types.ActionResponse
@@ -558,13 +564,13 @@ func TestSignXRPLMultiEntryScheduleWithDelay(t *testing.T) {
 	var secondTxs types.XRPSignResponse
 	require.NoError(t, json.Unmarshal(secondResp.Result.Data, &secondTxs))
 	require.Len(t, secondTxs, 2, "second response must contain 2 transactions (cumulative)")
-	requireValidSignatures(t, secondTxs)
-	requireSignedByWallets(t, secondTxs, []*wallets.Wallet{wal})
+	requireValidXRPLSignatures(t, secondTxs)
+	requireXRPLSignedByWallets(t, secondTxs, []*wallets.Wallet{wal})
 }
 
 // Invalid Private Key Conversion (hits crypto.ToECDSA error)
 func TestSignXRPLInvalidPrivateKey(t *testing.T) {
-	setup := setupSignXRPLTest(t)
+	setup := setupSignTest(t)
 
 	wal := &wallets.Wallet{
 		WalletID:           setup.walletID,
@@ -585,8 +591,157 @@ func TestSignXRPLInvalidPrivateKey(t *testing.T) {
 	err := setup.wStorage.Store(wal)
 	require.NoError(t, err)
 
-	instr := setup.buildPaymentInstruction(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
+	instr := setup.buildXRPLPayment(t, []payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
 
 	_, _, err = setup.processor.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.Error(t, err)
+}
+
+// buildBTCPayment returns a settled 2-of-3 batch spending one input of the
+// stored wallet, with the given cosigner data on the instruction.
+func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosigners []common.Address, cosignersThreshold uint64) *instruction.DataFixed {
+	t.Helper()
+
+	signers := make([][]byte, 3)
+	for i := range signers {
+		key := wal
+		if i > 0 {
+			seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
+			require.NoError(t, err)
+			key = &wallets.Wallet{SigningAlgo: wallets.BTCSignAlgo, PrivateKey: seed}
+		}
+		pub, err := key.PubKey()
+		require.NoError(t, err)
+		signers[i] = pub
+	}
+
+	prevTxid := chainhash.Hash{0x77}
+	tx := wire.NewMsgTx(3)
+	tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&prevTxid, 0), nil, nil))
+	tx.AddTxOut(wire.NewTxOut(10_000, []byte{0x00, 0x14, 0x01}))
+	var buf bytes.Buffer
+	require.NoError(t, tx.SerializeNoWitness(&buf))
+
+	proposer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	env := btcenvelope.Envelope{
+		Version: 1, WalletID: s.walletID, SourceID: wallets.BTCSourceID, EligibleGeneration: 1, PaymentCount: 1,
+		RawUnsignedTx:   buf.Bytes(),
+		Inputs:          []csp.Input{{Txid: prevTxid, Vout: 0, ValueSat: 20_000, Chain: 0, Index: 0}},
+		ProposerAddress: crypto.PubkeyToAddress(proposer.PublicKey),
+		ParentXpubs:     signers,
+		Threshold:       2,
+	}
+	raw, err := env.Encode()
+	require.NoError(t, err)
+	chainID, err := s.testNode.ChainID()
+	require.NoError(t, err)
+	h, err := env.Hash(chainID)
+	require.NoError(t, err)
+	sig, err := crypto.Sign(accounts.TextHash(h[:]), proposer)
+	require.NoError(t, err)
+	pkg := append(raw, sig...)
+
+	original, err := csp.EncodeInstruction(csp.Instruction{
+		TeeIDKeyIDPairs: []csp.TeeIDKeyIDPair{{TeeID: s.teeID, KeyID: wal.KeyID}},
+		WalletID:        s.walletID,
+		SourceID:        env.SourceID,
+		PackageHash:     crypto.Keccak256Hash(pkg),
+	})
+	require.NoError(t, err)
+
+	return &instruction.DataFixed{
+		OPType:                 op.BTC.Hash(),
+		OPCommand:              op.Pay.Hash(),
+		OriginalMessage:        original,
+		AdditionalFixedMessage: pkg,
+		Cosigners:              cosigners,
+		CosignersThreshold:     cosignersThreshold,
+	}
+}
+
+// A bitcoin batch is held to the wallet's cosigners exactly as an XRP payment
+// is: an instruction naming fewer of them, none at all, or another threshold
+// is refused before any key is used.
+func TestSignBTCCosignerValidationThreshold(t *testing.T) {
+	setup := setupSignTest(t)
+
+	cos1Priv, _ := crypto.GenerateKey()
+	cos2Priv, _ := crypto.GenerateKey()
+	cos3Priv, _ := crypto.GenerateKey()
+	wal := setup.createWallet(t, 1, wallets.BTCType, wallets.BTCSignAlgo, []common.Address{crypto.PubkeyToAddress(cos1Priv.PublicKey), crypto.PubkeyToAddress(cos2Priv.PublicKey), crypto.PubkeyToAddress(cos3Priv.PublicKey)}, 2)
+
+	// Instruction with only 1 cosigner -> should fail
+	instr := setup.buildBTCPayment(t, wal, wal.Cosigners[:1], 1)
+	_, _, err := setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
+	require.ErrorContains(t, err, "the number of provided cosigners does not match the number of saved cosigners")
+
+	// Instruction naming no cosigners at all -> should fail, or the data
+	// providers alone could authorize a spend
+	instr = setup.buildBTCPayment(t, wal, nil, 0)
+	_, _, err = setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
+	require.ErrorContains(t, err, "the number of provided cosigners does not match the number of saved cosigners")
+
+	// Instruction with 3 cosigners, but threshold is 1 -> should fail
+	instr = setup.buildBTCPayment(t, wal, wal.Cosigners, 1)
+	_, _, err = setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
+	require.ErrorContains(t, err, "the threshold of provided cosigners does not match the threshold of saved cosigners")
+
+	// Instruction with 3 cosigners and threshold 2 -> should pass
+	instr = setup.buildBTCPayment(t, wal, wal.Cosigners, 2)
+	data, _, err := setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
+	require.NoError(t, err)
+	var resp types.BTCSignResponse
+	require.NoError(t, json.Unmarshal(data, &resp))
+	require.Len(t, resp.Signatures, 1)
+}
+
+func TestSignBTCInvalidKeyTypeRejection(t *testing.T) {
+	setup := setupSignTest(t)
+
+	// XRP type with BTC algo -> should fail on key type
+	wal := setup.createWallet(t, 1, wallets.XRPType, wallets.BTCSignAlgo, []common.Address{}, 0)
+	instr := setup.buildBTCPayment(t, wal, nil, 0)
+	_, _, err := setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
+	require.ErrorContains(t, err, "key type")
+}
+
+func TestSignBTCInvalidSigningAlgoRejection(t *testing.T) {
+	setup := setupSignTest(t)
+
+	// BTC type with XRP algo -> should fail on signing algo. The batch is built
+	// for a real bitcoin key, then pointed at the mislabelled one.
+	btcWal := setup.createWallet(t, 1, wallets.BTCType, wallets.BTCSignAlgo, []common.Address{}, 0)
+	setup.createWallet(t, 2, wallets.BTCType, wallets.XRPSignAlgo, []common.Address{}, 0)
+	pointed := *btcWal
+	pointed.KeyID = 2
+	instr := setup.buildBTCPayment(t, &pointed, nil, 0)
+	_, _, err := setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
+	require.ErrorContains(t, err, "algorithm")
+}
+
+// End reports whether the Threshold step went through, so it checks the batch
+// as signing would but signs nothing: the answer is empty, and a package the
+// chain did not finalize, or a set this machine is not in, is still refused.
+func TestSignBTCEndChecksButDoesNotSign(t *testing.T) {
+	setup := setupSignTest(t)
+	wal := setup.createWallet(t, 1, wallets.BTCType, wallets.BTCSignAlgo, []common.Address{}, 0)
+
+	instr := setup.buildBTCPayment(t, wal, nil, 0)
+	data, _, err := setup.processor.SignBTCPayment(context.Background(), types.End, instr, nil, nil, nil)
+	require.NoError(t, err)
+	require.Empty(t, data)
+
+	instr.AdditionalFixedMessage = bytes.Clone(instr.AdditionalFixedMessage)
+	instr.AdditionalFixedMessage[len(instr.AdditionalFixedMessage)-1] ^= 0x01
+	_, _, err = setup.processor.SignBTCPayment(context.Background(), types.End, instr, nil, nil, nil)
+	require.ErrorContains(t, err, "does not match the finalized package hash")
+
+	// A batch built for another machine's key, pointed at this one.
+	seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
+	require.NoError(t, err)
+	outsider := &wallets.Wallet{KeyID: wal.KeyID, SigningAlgo: wallets.BTCSignAlgo, PrivateKey: seed}
+	instr = setup.buildBTCPayment(t, outsider, nil, 0)
+	_, _, err = setup.processor.SignBTCPayment(context.Background(), types.End, instr, nil, nil, nil)
+	require.ErrorContains(t, err, "not among the envelope's signing keys")
 }
