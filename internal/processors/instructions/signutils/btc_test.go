@@ -130,3 +130,43 @@ func TestSignBTCInvalidKeyTypeRejection(t *testing.T) {
 	_, _, err := setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.ErrorContains(t, err, "key type")
 }
+
+func TestSignBTCInvalidSigningAlgoRejection(t *testing.T) {
+	setup := setupSignXRPLTest(t)
+
+	// BTC type with XRP algo -> should fail on signing algo. The batch is built
+	// for a real bitcoin key, then pointed at the mislabelled one.
+	btcWal := setup.createWallet(t, 1, wallets.BTCType, wallets.BTCSignAlgo, []common.Address{}, 0)
+	setup.createWallet(t, 2, wallets.BTCType, wallets.XRPSignAlgo, []common.Address{}, 0)
+	pointed := *btcWal
+	pointed.KeyID = 2
+	instr := setup.buildBTCPayment(t, &pointed, nil, 0)
+	_, _, err := setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
+	require.ErrorContains(t, err, "algorithm")
+}
+
+// End reports whether the Threshold step went through, so it checks the batch
+// as signing would but signs nothing: the answer is empty, and a package the
+// chain did not finalize, or a set this machine is not in, is still refused.
+func TestSignBTCEndChecksButDoesNotSign(t *testing.T) {
+	setup := setupSignXRPLTest(t)
+	wal := setup.createWallet(t, 1, wallets.BTCType, wallets.BTCSignAlgo, []common.Address{}, 0)
+
+	instr := setup.buildBTCPayment(t, wal, nil, 0)
+	data, _, err := setup.processor.SignBTCPayment(context.Background(), types.End, instr, nil, nil, nil)
+	require.NoError(t, err)
+	require.Empty(t, data)
+
+	instr.AdditionalFixedMessage = bytes.Clone(instr.AdditionalFixedMessage)
+	instr.AdditionalFixedMessage[len(instr.AdditionalFixedMessage)-1] ^= 0x01
+	_, _, err = setup.processor.SignBTCPayment(context.Background(), types.End, instr, nil, nil, nil)
+	require.ErrorContains(t, err, "does not match the finalized package hash")
+
+	// A batch built for another machine's key, pointed at this one.
+	seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
+	require.NoError(t, err)
+	outsider := &wallets.Wallet{KeyID: wal.KeyID, SigningAlgo: wallets.BTCSignAlgo, PrivateKey: seed}
+	instr = setup.buildBTCPayment(t, outsider, nil, 0)
+	_, _, err = setup.processor.SignBTCPayment(context.Background(), types.End, instr, nil, nil, nil)
+	require.ErrorContains(t, err, "not among the envelope's signing keys")
+}

@@ -2,6 +2,7 @@ package wallets_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"testing"
 
@@ -155,7 +156,7 @@ func requireTwoMachinesSatisfyTheScript(t *testing.T, ws []*wallets.Wallet, env 
 	pubOrder := pubkeyOrder(t, witnessScript)
 	contributions := make([]contribution, 0, len(ws))
 	for i, w := range ws {
-		sigs, err := w.SignBTCBatch(instr, pkg, testChainID)
+		sigs, err := checkAndSign(w, instr, pkg)
 		require.NoError(t, err, "machine %d", i)
 		require.Len(t, sigs, 1)
 		pos, ok := pubOrder[string(sigs[0].PubKey)]
@@ -207,6 +208,16 @@ func TestTheSourceSelectsTheCoinType(t *testing.T) {
 	requireTwoMachinesSatisfyTheScript(t, ws, envM, pkgM, instrM, scriptM)
 }
 
+// checkAndSign signs a batch as the processor does at Threshold: checked
+// first, then signed.
+func checkAndSign(w *wallets.Wallet, instr csp.Instruction, pkg []byte) ([]wallets.BTCInputSignature, error) {
+	b, err := w.CheckBTCBatch(instr, pkg, testChainID)
+	if err != nil {
+		return nil, err
+	}
+	return w.SignBTCBatch(context.Background(), b)
+}
+
 // Substituting the envelope must be refused before any key is touched.
 func TestSignRefusesAnUnboundEnvelope(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
@@ -214,7 +225,7 @@ func TestSignRefusesAnUnboundEnvelope(t *testing.T) {
 
 	tampered := env
 	tampered.RawUnsignedTx = append(append([]byte{}, env.RawUnsignedTx...), 0x00)
-	_, err := ws[0].SignBTCBatch(instr, packOf(t, tampered), testChainID)
+	_, err := ws[0].CheckBTCBatch(instr, packOf(t, tampered), testChainID)
 	assert.ErrorContains(t, err, "does not match the finalized package hash")
 }
 
@@ -227,10 +238,10 @@ func TestSignRefusesWhenThisMachineIsNotASigner(t *testing.T) {
 	signers := append([][]byte{outsider[0]}, xpubs[1:]...)
 	_, pkg, instr, _ := proposal(t, twoOfThree(signers))
 
-	_, err := ws[0].SignBTCBatch(instr, pkg, testChainID)
+	_, err := ws[0].CheckBTCBatch(instr, pkg, testChainID)
 	assert.ErrorContains(t, err, "not among the envelope's signing keys")
 
-	_, err = ws[1].SignBTCBatch(instr, pkg, testChainID)
+	_, err = checkAndSign(ws[1], instr, pkg)
 	assert.NoError(t, err, "machine 1 is in the set and must sign")
 }
 
@@ -246,7 +257,7 @@ func TestSignRefusesAKeyNotPublishedAtThePurposeLevel(t *testing.T) {
 	env.ParentXpubs = [][]byte{xpubs[0], xpubs[1], serialized(t, deeper)}
 	pkg := packOf(t, env)
 
-	_, err = ws[0].SignBTCBatch(instructionFor(env, pkg), pkg, testChainID)
+	_, err = ws[0].CheckBTCBatch(instructionFor(env, pkg), pkg, testChainID)
 	assert.ErrorContains(t, err, "is not published at m/87'")
 }
 
@@ -262,7 +273,7 @@ func TestSignRefusesAKeyThatIsNotAPublicKey(t *testing.T) {
 	env.ParentXpubs = [][]byte{xpubs[0], xpubs[1], notPublic}
 	pkg := packOf(t, env)
 
-	_, err := ws[0].SignBTCBatch(instructionFor(env, pkg), pkg, testChainID)
+	_, err := ws[0].CheckBTCBatch(instructionFor(env, pkg), pkg, testChainID)
 	assert.ErrorContains(t, err, "does not hold a public key")
 }
 
@@ -275,7 +286,7 @@ func TestSignRefusesANonBitcoinSource(t *testing.T) {
 	env.SourceID = utils.ToHash("XRP")
 	pkg := packOf(t, env)
 
-	_, err := ws[0].SignBTCBatch(instructionFor(env, pkg), pkg, testChainID)
+	_, err := ws[0].CheckBTCBatch(instructionFor(env, pkg), pkg, testChainID)
 	assert.ErrorContains(t, err, "is not a bitcoin source")
 }
 
@@ -292,7 +303,7 @@ func TestSignRefusesWhenOutpointsDisagree(t *testing.T) {
 	mismatchedPkg := packOf(t, mismatched)
 
 	// Bound to its own instruction, so only the outpoint disagreement remains.
-	_, err := ws[0].SignBTCBatch(instructionFor(mismatched, mismatchedPkg), mismatchedPkg, testChainID)
+	_, err := ws[0].CheckBTCBatch(instructionFor(mismatched, mismatchedPkg), mismatchedPkg, testChainID)
 	assert.ErrorContains(t, err, "describes a different outpoint")
 }
 
@@ -302,13 +313,13 @@ func TestSignUsesThePerInputKey(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 
 	_, pkgA, instrA, _ := proposal(t, twoOfThree(xpubs))
-	sigA, err := ws[0].SignBTCBatch(instrA, pkgA, testChainID)
+	sigA, err := checkAndSign(ws[0], instrA, pkgA)
 	require.NoError(t, err)
 
 	other := twoOfThree(xpubs)
 	other.chain, other.index = 1, 4
 	_, pkgB, instrB, _ := proposal(t, other)
-	sigB, err := ws[0].SignBTCBatch(instrB, pkgB, testChainID)
+	sigB, err := checkAndSign(ws[0], instrB, pkgB)
 	require.NoError(t, err)
 
 	assert.NotEqual(t, sigA[0].PubKey, sigB[0].PubKey,
@@ -382,7 +393,7 @@ func TestSignAnEscrowInputCommitsToTheHTLC(t *testing.T) {
 	inScript := pubkeyOrder(t, htlcScript)
 
 	for i, w := range ws {
-		sigs, err := w.SignBTCBatch(instructionFor(env, pkg), pkg, testChainID)
+		sigs, err := checkAndSign(w, instructionFor(env, pkg), pkg)
 		require.NoError(t, err, "machine %d", i)
 		require.Len(t, sigs, 2)
 		_, ok := inScript[string(sigs[1].PubKey)]
@@ -434,4 +445,61 @@ func sortByPos(c []contribution) {
 			c[j], c[j-1] = c[j-1], c[j]
 		}
 	}
+}
+
+// cancelledAfter reports cancellation once it has been asked n times, so a
+// batch that checked only before it started would never see it.
+type cancelledAfter struct {
+	context.Context //nolint:containedctx // a test double that only overrides Err
+	n               int
+}
+
+func (c *cancelledAfter) Err() error {
+	if c.n == 0 {
+		return context.Canceled
+	}
+	c.n--
+	return nil
+}
+
+// A batch is checked for cancellation input by input: once the instruction's
+// time is up, the work stops part way through rather than running on.
+func TestSignStopsPartWayThroughWhenCancelled(t *testing.T) {
+	ws, xpubs := fleet(t, 3)
+	env, _, _, _ := proposal(t, twoOfThree(xpubs))
+
+	tx := wire.NewMsgTx(3)
+	env.Inputs = nil
+	for i := range 3 {
+		prev := chainhash.Hash{0x77, byte(i)}
+		tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&prev, 0), nil, nil))
+		env.Inputs = append(env.Inputs, csp.Input{Txid: prev, Vout: 0, ValueSat: uint64(inputValue)})
+	}
+	tx.AddTxOut(wire.NewTxOut(inputValue-10_000, []byte{0x00, 0x14, 0x01}))
+	var buf bytes.Buffer
+	require.NoError(t, tx.SerializeNoWitness(&buf))
+	env.RawUnsignedTx = buf.Bytes()
+	pkg := packOf(t, env)
+	instr := instructionFor(env, pkg)
+
+	b, err := ws[0].CheckBTCBatch(instr, pkg, testChainID)
+	require.NoError(t, err)
+	sigs, err := ws[0].SignBTCBatch(context.Background(), b)
+	require.NoError(t, err)
+	require.Len(t, sigs, 3)
+
+	_, err = ws[0].SignBTCBatch(&cancelledAfter{Context: context.Background(), n: 1}, b)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// An address index in the hardened range cannot be derived from the published
+// keys, so a batch naming one is refused up front rather than part way through.
+func TestSignRefusesAHardenedAddressIndex(t *testing.T) {
+	ws, xpubs := fleet(t, 3)
+	env, _, _, _ := proposal(t, twoOfThree(xpubs))
+	env.Inputs[0].Index = 1 << 31
+	pkg := packOf(t, env)
+
+	_, err := ws[0].CheckBTCBatch(instructionFor(env, pkg), pkg, testChainID)
+	assert.ErrorContains(t, err, "is in the hardened range")
 }

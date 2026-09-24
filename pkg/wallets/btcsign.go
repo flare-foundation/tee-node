@@ -2,11 +2,13 @@ package wallets
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
 
+	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/txscript"
 	"github.com/btcsuite/btcd/wire"
 	"github.com/ethereum/go-ethereum/common"
@@ -31,17 +33,22 @@ type BTCInputSignature struct {
 	PubKey []byte
 }
 
-// SignBTCBatch produces one signature per input of a proposed transaction.
-//
-// The machine does NOT assemble a witness. It cannot: a k-of-n witness needs k
-// machines' signatures, and no single machine has the others'. Assembly is the
-// facilitator's job, which is also why the sighash type byte is left off here.
-//
-// Every input is signed with a DIFFERENT key, at coordinates the envelope
-// carries. The witness script is derived, not read: from the envelope's signing
-// set, once the envelope is bound to the package the chain finalized, and only
-// if this machine's own published key is part of that set.
-func (w *Wallet) SignBTCBatch(instr csp.Instruction, raw []byte, chainID uint64) ([]BTCInputSignature, error) {
+// BTCBatch is a proposed batch that passed CheckBTCBatch, with what signing
+// needs from it already derived.
+type BTCBatch struct {
+	env          btcenvelope.Envelope
+	tx           *wire.MsgTx
+	coin         uint32
+	accountXpubs []string
+	threshold    int
+	// escrowScript is the witness script of the batch's escrow input, if it
+	// has one. There is at most one, so it is built here once.
+	escrowScript []byte
+}
+
+// CheckBTCBatch makes every check signing a proposed batch needs, and returns
+// the batch for SignBTCBatch.
+func (w *Wallet) CheckBTCBatch(instr csp.Instruction, raw []byte, chainID uint64) (*BTCBatch, error) {
 	if w.SigningAlgo != BTCSignAlgo {
 		return nil, errors.New("wallet is not a bitcoin wallet")
 	}
@@ -90,73 +97,105 @@ func (w *Wallet) SignBTCBatch(instr csp.Instruction, raw []byte, chainID uint64)
 	if err != nil {
 		return nil, fmt.Errorf("deriving account xpubs: %w", err)
 	}
-	threshold := int(env.Threshold)
+	b := &BTCBatch{env: env, tx: tx, coin: coin, accountXpubs: accountXpubs, threshold: int(env.Threshold)}
 
-	prevouts := txscript.NewMultiPrevOutFetcher(nil)
-	scripts := make([][]byte, len(env.Inputs))
 	for i, in := range env.Inputs {
-		var witnessScript []byte
-		var derr error
-		if in.IsEscrow {
-			// An escrow output is spent by its TIMEOUT branch, whose quorum is
-			// this wallet's own k-of-n. So the key each machine signs with is
-			// still the one at (Chain, Index) — only the script the sighash
-			// commits to differs, and it is rebuilt here rather than taken from
-			// the proposal.
-			//
-			// The multisig half comes from the signing set, exactly as an
-			// ordinary input's does. Only the hash, the custodian and the
-			// timeout come from the escrow terms, and a lie about any of them
-			// produces a script that does not hash to the output being spent —
-			// so the signature is useless rather than dangerous.
-			witnessScript, _, derr = htlc.ForWallet(coinXpubs, env.AccountIndex, threshold, htlc.Terms{
-				PreimageHash:    env.Escrow.PreimageHash,
-				CustodianPubKey: env.Escrow.CustodianPubKey,
-				Timeout:         int64(env.Escrow.Timeout),
-				Chain:           address.Chain(env.Escrow.Chain),
-				Index:           env.Escrow.Index,
-			}, btcHDParams)
-			if derr != nil {
-				return nil, fmt.Errorf("rebuilding the escrow script for input %d: %w", i, derr)
-			}
-		} else {
-			_, witnessScript, _, derr = address.Derive(
-				accountXpubs, threshold, address.Chain(in.Chain), in.Index, btcHDParams)
-			if derr != nil {
-				return nil, fmt.Errorf("deriving witness script for input %d: %w", i, derr)
-			}
-		}
-		scripts[i] = witnessScript
-
 		// The outpoint the envelope claims must be the one the transaction
 		// actually spends. A mismatch means the coordinates and the value being
 		// signed over belong to different inputs.
 		if tx.TxIn[i].PreviousOutPoint.Hash != in.Txid || tx.TxIn[i].PreviousOutPoint.Index != in.Vout {
 			return nil, fmt.Errorf("input %d: the envelope describes a different outpoint than the transaction spends", i)
 		}
+		if in.Index >= hdkeychain.HardenedKeyStart {
+			return nil, fmt.Errorf("input %d: address index %d is in the hardened range", i, in.Index)
+		}
+		if !in.IsEscrow {
+			continue
+		}
+		// An escrow output is spent by its TIMEOUT branch, whose quorum is
+		// this wallet's own k-of-n. So the key each machine signs with is
+		// still the one at (Chain, Index) — only the script the sighash
+		// commits to differs, and it is rebuilt here rather than taken from
+		// the proposal.
+		//
+		// The multisig half comes from the signing set, exactly as an
+		// ordinary input's does. Only the hash, the custodian and the
+		// timeout come from the escrow terms, and a lie about any of them
+		// produces a script that does not hash to the output being spent —
+		// so the signature is useless rather than dangerous.
+		b.escrowScript, _, err = htlc.ForWallet(coinXpubs, env.AccountIndex, b.threshold, htlc.Terms{
+			PreimageHash:    env.Escrow.PreimageHash,
+			CustodianPubKey: env.Escrow.CustodianPubKey,
+			Timeout:         int64(env.Escrow.Timeout),
+			Chain:           address.Chain(env.Escrow.Chain),
+			Index:           env.Escrow.Index,
+		}, btcHDParams)
+		if err != nil {
+			return nil, fmt.Errorf("rebuilding the escrow script for input %d: %w", i, err)
+		}
+	}
+	return b, nil
+}
+
+// SignBTCBatch produces one signature per input of a proposed transaction.
+//
+// The machine does NOT assemble a witness. It cannot: a k-of-n witness needs k
+// machines' signatures, and no single machine has the others'. Assembly is the
+// facilitator's job, which is also why the sighash type byte is left off here.
+//
+// Every input is signed with a DIFFERENT key, at coordinates the envelope
+// carries. The witness script is derived, not read: from the envelope's signing
+// set, once the envelope is bound to the package the chain finalized, and only
+// if this machine's own published key is part of that set.
+//
+// b is the batch w.CheckBTCBatch returned. A batch derives a script and signs
+// for every input, so ctx is checked before each one: once the instruction's
+// time is up, the work stops rather than running on for a result nobody will
+// collect.
+func (w *Wallet) SignBTCBatch(ctx context.Context, b *BTCBatch) ([]BTCInputSignature, error) {
+	prevouts := txscript.NewMultiPrevOutFetcher(nil)
+	scripts := make([][]byte, len(b.env.Inputs))
+	for i, in := range b.env.Inputs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		witnessScript := b.escrowScript
+		if !in.IsEscrow {
+			var derr error
+			_, witnessScript, _, derr = address.Derive(
+				b.accountXpubs, b.threshold, address.Chain(in.Chain), in.Index, btcHDParams)
+			if derr != nil {
+				return nil, fmt.Errorf("deriving witness script for input %d: %w", i, derr)
+			}
+		}
+		scripts[i] = witnessScript
+
 		pkScript, perr := p2wshScript(witnessScript)
 		if perr != nil {
 			return nil, fmt.Errorf("building scriptPubKey for input %d: %w", i, perr)
 		}
-		prevouts.AddPrevOut(tx.TxIn[i].PreviousOutPoint, wire.NewTxOut(int64(in.ValueSat), pkScript))
+		prevouts.AddPrevOut(b.tx.TxIn[i].PreviousOutPoint, wire.NewTxOut(int64(in.ValueSat), pkScript))
 	}
 
-	sigHashes := txscript.NewTxSigHashes(tx, prevouts)
-	out := make([]BTCInputSignature, 0, len(env.Inputs))
-	for i, in := range env.Inputs {
+	sigHashes := txscript.NewTxSigHashes(b.tx, prevouts)
+	out := make([]BTCInputSignature, 0, len(b.env.Inputs))
+	for i, in := range b.env.Inputs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// BIP-143 commits to the spent VALUE, which is why the envelope must
 		// carry it and why a lie about it is self-defeating: the signature
 		// would be over a sighash no verifier recomputes.
 		sighash, herr := txscript.CalcWitnessSigHash(
-			scripts[i], sigHashes, txscript.SigHashAll, tx, i, int64(in.ValueSat))
+			scripts[i], sigHashes, txscript.SigHashAll, b.tx, i, int64(in.ValueSat))
 		if herr != nil {
 			return nil, fmt.Errorf("computing sighash for input %d: %w", i, herr)
 		}
-		sig, serr := w.SignBTCInput(coin, env.AccountIndex, in.Chain, in.Index, sighash)
+		sig, serr := w.SignBTCInput(b.coin, b.env.AccountIndex, in.Chain, in.Index, sighash)
 		if serr != nil {
 			return nil, fmt.Errorf("signing input %d: %w", i, serr)
 		}
-		pub, perr := w.BTCPubKey(coin, env.AccountIndex, in.Chain, in.Index)
+		pub, perr := w.BTCPubKey(b.coin, b.env.AccountIndex, in.Chain, in.Index)
 		if perr != nil {
 			return nil, fmt.Errorf("public key for input %d: %w", i, perr)
 		}
