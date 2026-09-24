@@ -199,6 +199,12 @@ func (w *Wallet) Sign(msg []byte) ([]byte, error) {
 	case VRFAlgo:
 		prv := ToECDSAUnsafe(w.PrivateKey)
 		return signVRF(prv, msg)
+	case BTCSignAlgo:
+		prv, err := btcPurposePrivateKey(w.PrivateKey)
+		if err != nil {
+			return nil, err
+		}
+		return signSHA256dSecp256k1ECDSA(prv, msg)
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}
@@ -213,6 +219,24 @@ func VerifySignature(msg, signature, publicKey []byte, signingAlgo common.Hash) 
 		return verifyKeccak256Secp256k1ECDSA(msg, signature, publicKey)
 	case VRFAlgo:
 		return verifyVRF(msg, signature, publicKey)
+	case BTCSignAlgo:
+		return verifySHA256dSecp256k1ECDSA(msg, signature, publicKey)
+	default:
+		return errors.New("unsupported signing algorithm")
+	}
+}
+
+// CheckPublicKey reports whether a public key is in the form a wallet of the
+// signing algorithm publishes: a secp256k1 point as X || Y, or for Bitcoin an
+// extended public key at m/87'.
+func CheckPublicKey(publicKey []byte, signingAlgo common.Hash) error {
+	switch signingAlgo {
+	case XRPSignAlgo, EVMSignAlgo, VRFAlgo:
+		_, err := types.ParsePubKeyBytes(publicKey)
+		return err
+	case BTCSignAlgo:
+		_, err := parsePublishedBTCKey(publicKey)
+		return err
 	default:
 		return errors.New("unsupported signing algorithm")
 	}

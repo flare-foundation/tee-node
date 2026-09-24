@@ -3,6 +3,7 @@ package wallets_test
 import (
 	"bytes"
 	"errors"
+	"math/big"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -12,6 +13,8 @@ import (
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 	"github.com/flare-foundation/fcc-node/pkg/wallets"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/wallet"
@@ -118,6 +121,87 @@ func TestNewKeyHasNoSettings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, proof.Settings, "a new bitcoin key carries settings")
 	assert.Equal(t, common.Hash{}, common.Hash(proof.SettingsVersion), "a new bitcoin key carries a settings version")
+}
+
+// A wallet signs its own protocol messages, such as its backups, with the key
+// at m/87', and anyone holding the published key can verify them.
+func TestSignVerifiesUnderThePublishedKey(t *testing.T) {
+	w := btcWallet(t)
+	msg := []byte("backup split")
+
+	sig, err := w.Sign(msg)
+	require.NoError(t, err)
+	require.Len(t, sig, 65, "not the recoverable [R || S || V] form the other algorithms use")
+	require.NoError(t, wallets.VerifySignature(msg, sig, publishedKeyOf(t, w), wallets.BTCSignAlgo))
+
+	// Independently of the verifier: the signature is over the double SHA-256
+	// of the message, by the key the published extended key holds.
+	recovered, err := crypto.SigToPub(chainhash.DoubleHashB(msg), sig)
+	require.NoError(t, err)
+	want, err := parsed(t, publishedKeyOf(t, w)).ECPubKey()
+	require.NoError(t, err)
+	assert.Equal(t, want.SerializeCompressed(), crypto.CompressPubkey(recovered),
+		"the signature is not by the key at m/87' over sha256d(msg)")
+}
+
+func TestVerifySignatureRejectsTheWrongKeyMessageOrForm(t *testing.T) {
+	w := btcWallet(t)
+	msg := []byte("backup split")
+	sig, err := w.Sign(msg)
+	require.NoError(t, err)
+	published := publishedKeyOf(t, w)
+
+	err = wallets.VerifySignature(msg, sig, publishedKeyOf(t, btcWallet(t)), wallets.BTCSignAlgo)
+	assert.ErrorContains(t, err, "signer mismatch", "verified under another wallet's key")
+
+	err = wallets.VerifySignature([]byte("another message"), sig, published, wallets.BTCSignAlgo)
+	assert.ErrorContains(t, err, "signer mismatch", "verified a signature over another message")
+
+	// The same signature in its high-S form recovers the same key, and must
+	// still be refused: equivalent votes would otherwise differ byte for byte.
+	highS := bytes.Clone(sig)
+	s := new(big.Int).SetBytes(highS[32:64])
+	new(big.Int).Sub(crypto.S256().Params().N, s).FillBytes(highS[32:64])
+	highS[64] ^= 1
+	err = wallets.VerifySignature(msg, highS, published, wallets.BTCSignAlgo)
+	assert.ErrorContains(t, err, "non-canonical", "verified a high-S signature")
+
+	// Only a published key will do: not a bare point, and not a key at
+	// another level of the tree.
+	leaf, err := w.BTCPubKey(0, 0, 0, 0)
+	require.NoError(t, err)
+	assert.ErrorContains(t, wallets.VerifySignature(msg, sig, leaf, wallets.BTCSignAlgo), "want 78", "verified under a bare point")
+
+	deeper, err := parsed(t, published).Derive(0)
+	require.NoError(t, err)
+	err = wallets.VerifySignature(msg, sig, serialized(t, deeper), wallets.BTCSignAlgo)
+	assert.ErrorContains(t, err, "not published at m/87'")
+}
+
+// A backup names the wallet's public key, and only the form the wallet's
+// algorithm publishes is accepted: 64 bytes on the curve for the ECDSA
+// algorithms, the extended key at m/87' for Bitcoin.
+func TestCheckPublicKeyFollowsTheAlgorithm(t *testing.T) {
+	ecdsaKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	point := types.PubKeyToBytes(&ecdsaKey.PublicKey)
+	require.NoError(t, wallets.CheckPublicKey(point, wallets.EVMSignAlgo))
+
+	offCurve := bytes.Clone(point)
+	offCurve[0] ^= 0xff
+	assert.Error(t, wallets.CheckPublicKey(offCurve, wallets.EVMSignAlgo), "a point off the curve was accepted")
+
+	w := btcWallet(t)
+	published := publishedKeyOf(t, w)
+	require.NoError(t, wallets.CheckPublicKey(published, wallets.BTCSignAlgo))
+	assert.Error(t, wallets.CheckPublicKey(point, wallets.BTCSignAlgo), "a bare point was accepted as a bitcoin key")
+	assert.Error(t, wallets.CheckPublicKey(published, wallets.EVMSignAlgo), "a bitcoin key was accepted as an EVM key")
+
+	deeper, err := parsed(t, published).Derive(0)
+	require.NoError(t, err)
+	assert.ErrorContains(t, wallets.CheckPublicKey(serialized(t, deeper), wallets.BTCSignAlgo), "not published at m/87'")
+
+	assert.Error(t, wallets.CheckPublicKey(point, utils.ToHash("BLS-12-381")), "an unknown algorithm was accepted")
 }
 
 func TestCoinTypeFollowsTheSource(t *testing.T) {

@@ -4,7 +4,9 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
@@ -103,4 +105,37 @@ func verifyVRF(msg, signature, publicKey []byte) error {
 		return err
 	}
 	return vrf.VerifyRandomness(&proof, pk, msg)
+}
+
+// signSHA256dSecp256k1ECDSA signs the double SHA-256 of msg, in the same
+// recoverable [R || S || V] form as the other algorithms.
+func signSHA256dSecp256k1ECDSA(privateKey *ecdsa.PrivateKey, msg []byte) ([]byte, error) {
+	return crypto.Sign(chainhash.DoubleHashB(msg), privateKey)
+}
+
+// verifySHA256dSecp256k1ECDSA checks a signature over the double SHA-256 of msg
+// against the key a published Bitcoin extended key holds.
+func verifySHA256dSecp256k1ECDSA(msg, signature, publicKey []byte) error {
+	k, err := parsePublishedBTCKey(publicKey)
+	if err != nil {
+		return err
+	}
+	pub, err := k.ECPubKey()
+	if err != nil {
+		return fmt.Errorf("extracting public key: %w", err)
+	}
+	if err := utils.CheckCanonicalSignature(signature); err != nil {
+		return err
+	}
+	recovered, err := crypto.SigToPub(chainhash.DoubleHashB(msg), signature)
+	if err != nil {
+		return err
+	}
+	if recovered == nil {
+		return errors.New("signature verification failed: could not recover public key")
+	}
+	if crypto.PubkeyToAddress(*recovered) != crypto.PubkeyToAddress(*pub.ToECDSA()) {
+		return errors.New("signature verification failed: signer mismatch")
+	}
+	return nil
 }

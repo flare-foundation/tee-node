@@ -650,6 +650,14 @@ func setupAdminsAndProviders(
 func setupKeyDataProviderRestoreTest(t *testing.T) *keyDataProviderRestoreTestSetup {
 	t.Helper()
 
+	return setupKeyDataProviderRestoreTestFor(t, wallets.XRPType, wallets.XRPSignAlgo)
+}
+
+// setupKeyDataProviderRestoreTestFor is setupKeyDataProviderRestoreTest for a
+// wallet of the given key type and signing algorithm.
+func setupKeyDataProviderRestoreTestFor(t *testing.T, keyType, signingAlgo common.Hash) *keyDataProviderRestoreTestSetup {
+	t.Helper()
+
 	testNode, pStorage, wStorage := testutils.Setup(t)
 
 	const (
@@ -661,12 +669,13 @@ func setupKeyDataProviderRestoreTest(t *testing.T) *keyDataProviderRestoreTestSe
 	numAdmins := 3
 	initialPolicy, adminPrivKeys, voterPrivKeys := setupAdminsAndProviders(t, numAdmins, pStorage, numVoters, randSeed, epochID)
 
-	return setupKeyDataProviderRestoreTestWithAdminsAndProviders(t, numAdmins, adminPrivKeys, voterPrivKeys, testNode, pStorage, wStorage, epochID, initialPolicy)
+	return setupKeyDataProviderRestoreTestWithAdminsAndProviders(t, keyType, signingAlgo, numAdmins, adminPrivKeys, voterPrivKeys, testNode, pStorage, wStorage, epochID, initialPolicy)
 }
 
 // setupKeyDataProviderRestoreTest creates a standard test environment for key data provider restore tests
 func setupKeyDataProviderRestoreTestWithAdminsAndProviders(
 	t *testing.T,
+	keyType, signingAlgo common.Hash,
 	numAdmins int,
 	adminPrivKeys []*ecdsa.PrivateKey,
 	voterPrivKeys []*ecdsa.PrivateKey,
@@ -682,7 +691,8 @@ func setupKeyDataProviderRestoreTestWithAdminsAndProviders(
 	var keyID uint64 = 3
 
 	// Create wallet with all admins and one cosigner
-	storedWalletProof := testutils.CreateMockWallet(t, testNode, pStorage, wStorage, walletID, keyID, epochID, adminPrivKeys, []*ecdsa.PrivateKey{voterPrivKeys[0]})
+	storedWalletProof := testutils.CreateMockWalletOfType(t, testNode, pStorage, wStorage, walletID, keyID, epochID,
+		keyType, signingAlgo, adminPrivKeys, []*ecdsa.PrivateKey{voterPrivKeys[0]})
 	_ = storedWalletProof
 
 	idPair := wallets.KeyIDPair{WalletID: walletID, KeyID: keyID}
@@ -957,6 +967,37 @@ func TestKeyDataProviderRestore(t *testing.T) {
 	require.Equal(t, status, endStatus)
 }
 
+// A bitcoin wallet restores from provider and admin shares like any other,
+// and comes back as the same seed byte for byte: a seed that differed by even a
+// leading zero would derive a different wallet.
+func TestKeyDataProviderRestoreBitcoinWallet(t *testing.T) {
+	setup := setupKeyDataProviderRestoreTestFor(t, wallets.BTCType, wallets.BTCSignAlgo)
+
+	variableMessages, signers := setup.buildVariableMessages(t, len(setup.voterPrivKeys), len(setup.adminPrivKeys))
+	restoreInstruction := setup.buildRestoreInstruction(t, setup.buildDefaultRestoreRequest(big.NewInt(int64(setup.nonce))))
+
+	resp, _, err := setup.processor.KeyDataProviderRestore(context.Background(), types.Threshold, restoreInstruction, variableMessages, signers, nil)
+	require.NoError(t, err)
+
+	proof, err := wallets.ExtractKeyExistence(resp, setup.teeID, uint64(31337))
+	require.NoError(t, err)
+	require.True(t, proof.Restored)
+
+	published, err := setup.storedWallet.PubKey()
+	require.NoError(t, err)
+	require.Equal(t, published, proof.PublicKey, "the restored key publishes a different extended key")
+
+	restored, err := setup.wStorage.Get(wallets.KeyIDPair{WalletID: setup.walletID, KeyID: setup.keyID})
+	require.NoError(t, err)
+	require.Equal(t, setup.storedWallet.PrivateKey, restored.PrivateKey, "the restored seed differs from the backed-up one")
+
+	// And the restored wallet signs as the original did.
+	msg := []byte("after restore")
+	sig, err := restored.Sign(msg)
+	require.NoError(t, err)
+	require.NoError(t, wallets.VerifySignature(msg, sig, published, wallets.BTCSignAlgo))
+}
+
 func TestKeyDataProviderRestoreAdminThresholdNotMet(t *testing.T) {
 	setup := setupKeyDataProviderRestoreTest(t)
 
@@ -1094,14 +1135,12 @@ func TestKeyDataProviderRestorePublicKeyMismatch(t *testing.T) {
 	// Build messages first with valid backup
 	variableMessages, signers := setup.buildVariableMessages(t, len(setup.voterPrivKeys), len(setup.adminPrivKeys))
 
-	// Now corrupt the public key in the backup metadata (after building messages)
-	originalPublicKey := setup.walletBackup.PublicKey
-	corruptedPublicKey := make([]byte, len(originalPublicKey))
-	copy(corruptedPublicKey, originalPublicKey)
-	// Flip some bits to corrupt it
-	corruptedPublicKey[0] ^= 0xFF
-	corruptedPublicKey[1] ^= 0xFF
-	setup.walletBackup.PublicKey = corruptedPublicKey
+	// Now replace the public key in the backup metadata (after building
+	// messages) with another valid key, so the restore gets past the format
+	// check and reaches the checks that tie the shares to the backed-up key.
+	otherKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	setup.walletBackup.PublicKey = types.PubKeyToBytes(&otherKey.PublicKey)
 
 	// Manually build instruction with corrupted metadata
 	backupID := setup.walletBackup.WalletBackupID
@@ -1123,7 +1162,7 @@ func TestKeyDataProviderRestorePublicKeyMismatch(t *testing.T) {
 
 	restoreInstruction := setup.buildRestoreInstruction(t, restoreReq)
 
-	_, _, err := setup.processor.KeyDataProviderRestore(context.Background(), types.Threshold, restoreInstruction, variableMessages, signers, nil)
+	_, _, err = setup.processor.KeyDataProviderRestore(context.Background(), types.Threshold, restoreInstruction, variableMessages, signers, nil)
 	require.Error(t, err)
 	// Corrupting the metadata public key causes validation errors during key reconstruction
 	// The error could be "shares should not be empty", "private key reconstruction error", or similar
@@ -1329,7 +1368,7 @@ func TestKeyDataProviderRestoreWithProviderAsAdmin(t *testing.T) {
 	// Make the first provider an admin
 	adminPrivKeys[0] = voterPrivKeys[0]
 
-	setup := setupKeyDataProviderRestoreTestWithAdminsAndProviders(t, numAdmins, adminPrivKeys, voterPrivKeys, testNode, pStorage, wStorage, epochID, initialPolicy)
+	setup := setupKeyDataProviderRestoreTestWithAdminsAndProviders(t, wallets.XRPType, wallets.XRPSignAlgo, numAdmins, adminPrivKeys, voterPrivKeys, testNode, pStorage, wStorage, epochID, initialPolicy)
 
 	// Use all providers (6) and all admins (3)
 	isAdminAndProvider := make([]bool, len(setup.voterPrivKeys))

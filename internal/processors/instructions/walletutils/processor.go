@@ -448,7 +448,7 @@ func (p *Processor) KeyDirectBackup(
 		// A bitcoin key is a BIP-32 seed; encrypting it here would produce a
 		// backup the restore path cannot turn back into a working wallet.
 		if wallets.IsBTC(w.SigningAlgo) {
-			return nil, nil, wallets.ErrBTCBackupUnsupported
+			return nil, nil, wallets.ErrBTCDirectBackupUnsupported
 		}
 		if !slices.Contains(wallets.Algos, w.SigningAlgo) {
 			return nil, nil, fmt.Errorf("unsupported signing algorithm: %s", w.SigningAlgo.Hex())

@@ -33,7 +33,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// CreateMockWallet provisions a wallet in storage via the key generate
+// CreateMockWallet provisions an XRP wallet in storage via the key generate
 // instruction and returns its existence proof, for tests purposes.
 func CreateMockWallet(
 	t *testing.T,
@@ -43,6 +43,25 @@ func CreateMockWallet(
 	walletID common.Hash,
 	keyID uint64,
 	rewardEpochID uint32,
+	adminPrivKeys, cosignerPrivKeys []*ecdsa.PrivateKey,
+) wallet.IWalletKeyManagerKeyExistence {
+	t.Helper()
+
+	return CreateMockWalletOfType(t, iSndD, ps, ws, walletID, keyID, rewardEpochID,
+		wallets.XRPType, wallets.XRPSignAlgo, adminPrivKeys, cosignerPrivKeys)
+}
+
+// CreateMockWalletOfType is CreateMockWallet for a given key type and signing
+// algorithm.
+func CreateMockWalletOfType(
+	t *testing.T,
+	iSndD node.WalletNode,
+	ps *policy.Storage,
+	ws *walletstorage.Storage,
+	walletID common.Hash,
+	keyID uint64,
+	rewardEpochID uint32,
+	keyType, signingAlgo common.Hash,
 	adminPrivKeys, cosignerPrivKeys []*ecdsa.PrivateKey,
 ) wallet.IWalletKeyManagerKeyExistence {
 	t.Helper()
@@ -70,8 +89,8 @@ func CreateMockWallet(
 		TeeId:       iSndD.TeeID(),
 		WalletId:    walletID,
 		KeyId:       keyID,
-		KeyType:     wallets.XRPType,
-		SigningAlgo: wallets.XRPSignAlgo,
+		KeyType:     keyType,
+		SigningAlgo: signingAlgo,
 		ConfigConstants: wallet.IWalletKeyManagerKeyConfigConstants{
 			AdminsPublicKeys:   adminPubKeys,
 			AdminsThreshold:    uint64(len(adminPubKeys)),

@@ -23,6 +23,7 @@ package wallets
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/flare-foundation/fcc-node/pkg/btcenvelope"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
@@ -252,14 +254,31 @@ func btcCoinXpubs(parentKeys [][]byte, coin uint32) ([]string, error) {
 	return out, nil
 }
 
+// btcPurposePrivateKey is the private key at m/87', the key whose public half is
+// published. It signs the wallet's own protocol messages, such as its backups,
+// and nothing on Bitcoin: every transaction input is signed by a key below it,
+// so none of its signatures can be taken for a Bitcoin signature.
+func btcPurposePrivateKey(seed []byte) (*ecdsa.PrivateKey, error) {
+	k, err := btcPurposeKey(seed)
+	if err != nil {
+		return nil, err
+	}
+	priv, err := k.ECPrivKey()
+	if err != nil {
+		return nil, fmt.Errorf("extracting private key: %w", err)
+	}
+	return crypto.ToECDSA(priv.Serialize())
+}
+
 // IsBTC reports whether the algorithm is the Bitcoin one.
 func IsBTC(signingAlgo common.Hash) bool { return signingAlgo == BTCSignAlgo }
 
-// ErrBTCBackupUnsupported is returned when a backup or restore path is asked to
+// ErrBTCDirectBackupUnsupported is returned when a direct backup is asked to
 // handle Bitcoin key material.
 //
-// Backup for Bitcoin keys is deliberately out of scope for now. The paths that
-// would handle it assume a fixed-length scalar, and a seed is neither that
-// length nor that shape — so this fails CLOSED rather than silently producing a
-// backup that cannot restore a working wallet.
-var ErrBTCBackupUnsupported = errors.New("backup and restore are not supported for bitcoin keys")
+// A direct backup is restored as a secp256k1 scalar whose point must match the
+// backup's public key. A Bitcoin key is a BIP-32 seed published as an extended
+// key, so that restore could never succeed, and this fails CLOSED at the source
+// rather than producing a backup nothing can restore. Bitcoin keys are backed
+// up through shares.
+var ErrBTCDirectBackupUnsupported = errors.New("direct backup is not supported for bitcoin keys")

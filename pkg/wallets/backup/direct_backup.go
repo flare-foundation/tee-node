@@ -58,7 +58,7 @@ func NewKeyDirectBackupPayload(
 		return nil, errors.New("wallet status is nil")
 	}
 	if wallets.IsBTC(w.SigningAlgo) {
-		return nil, wallets.ErrBTCBackupUnsupported
+		return nil, wallets.ErrBTCDirectBackupUnsupported
 	}
 	if !slices.Contains(wallets.Algos, w.SigningAlgo) {
 		return nil, fmt.Errorf("unsupported signing algorithm: %s", w.SigningAlgo.Hex())

@@ -1,6 +1,7 @@
 package backup_test
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"encoding/json"
 	"math"
@@ -70,14 +71,23 @@ func TestBackupAndRecover(t *testing.T) {
 		assert.Error(t, err)
 	})
 
+	btcSeed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
+	require.NoError(t, err)
+
 	algoTests := []struct {
 		name        string
 		keyType     common.Hash
 		signingAlgo common.Hash
+		// secret replaces the base wallet's key when set.
+		secret []byte
 	}{
-		{"XRP", wallets.XRPType, wallets.XRPSignAlgo},
-		{"EVM", wallets.EVMType, wallets.EVMSignAlgo},
-		{"VRF", wallets.EVMType, wallets.VRFAlgo},
+		{"XRP", wallets.XRPType, wallets.XRPSignAlgo, nil},
+		{"EVM", wallets.EVMType, wallets.EVMSignAlgo, nil},
+		{"VRF", wallets.EVMType, wallets.VRFAlgo, nil},
+		{"BTC", wallets.BTCType, wallets.BTCSignAlgo, btcSeed},
+		// A seed above the secp256k1 group order, which only a field larger
+		// than 2^256 can share without reducing it to a different seed.
+		{"BTC, seed above the group order", wallets.BTCType, wallets.BTCSignAlgo, bytes.Repeat([]byte{0xff}, 32)},
 	}
 
 	for _, tc := range algoTests {
@@ -85,6 +95,9 @@ func TestBackupAndRecover(t *testing.T) {
 			givenWallet := *baseWallet
 			givenWallet.KeyType = tc.keyType
 			givenWallet.SigningAlgo = tc.signingAlgo
+			if tc.secret != nil {
+				givenWallet.PrivateKey = tc.secret
+			}
 
 			// Backup the wallet
 			walletBackup, err := backup.BackupWallet(&givenWallet, providerPubKeys, weights, rewardEpochID, testNode.TeeID(), chainID, uint16(normalizationParam), dataProvidersBackupThreshold)
