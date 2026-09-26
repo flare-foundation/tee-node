@@ -96,6 +96,8 @@ github.com/flare-foundation/go-flare-common v1.2.2-0.20260831231720-6d1c90b6d5ae
 github.com/flare-foundation/go-flare-common v1.2.2-0.20260831231720-6d1c90b6d5ae/go.mod h1:oVRcc0P3SlOr13yQ5OREZ+dwERdi/d/ouNZQRtHiaEM=
 github.com/flare-foundation/go-flare-common v1.2.2-0.20260908011726-b340f6e1ebed h1:d81R+rq3vv+mGPWYw53lMQkCg10spRVOloj2R0Klrr4=
 github.com/flare-foundation/go-flare-common v1.2.2-0.20260908011726-b340f6e1ebed/go.mod h1:oVRcc0P3SlOr13yQ5OREZ+dwERdi/d/ouNZQRtHiaEM=
+github.com/flare-foundation/go-flare-common v1.2.2-0.20260926134619-0ca120b186f6 h1:wzQStYeG4bV6jBHR6pPIhRvcj9dRBaQJu9K26JWy9lw=
+github.com/flare-foundation/go-flare-common v1.2.2-0.20260926134619-0ca120b186f6/go.mod h1:oVRcc0P3SlOr13yQ5OREZ+dwERdi/d/ouNZQRtHiaEM=
 github.com/flare-foundation/go-flare-common v1.6.1 h1:kaPgMKPfZm6JW90BKUNTPYprbsguNVrwkONTumOss38=
 github.com/flare-foundation/go-flare-common v1.6.1/go.mod h1:e97sWdqfge50ujfTCCsUgHTXHRvnTwvTOTJtL7OfSUk=
 github.com/fsnotify/fsnotify v1.4.7/go.mod h1:jwhsz4b93w/PPRr/qN1Yymfu8t87LnFCMoQvtojpjFo=

@@ -14,7 +14,6 @@ import (
 	"github.com/flare-foundation/fcc-node/internal/router/queue"
 	"github.com/flare-foundation/fcc-node/internal/settings"
 	"github.com/flare-foundation/fcc-node/internal/wallets"
-	"github.com/flare-foundation/fcc-node/pkg/btcenvelope"
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	publicwallets "github.com/flare-foundation/fcc-node/pkg/wallets"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
@@ -87,7 +86,7 @@ func (p *Processor) SignXRPLPayment(
 	}
 
 	p.RLock()
-	keys, err := loadKeys(p.Storage, inst.WalletId, keyIDs, dataFixed, publicwallets.XRPType, publicwallets.XRPSignAlgo)
+	keys, err := loadKeys(p.Storage, inst.WalletId, keyIDs, dataFixed, []common.Hash{publicwallets.XRPType}, publicwallets.XRPSignAlgo)
 	p.RUnlock()
 	if err != nil {
 		return nil, nil, err
@@ -228,7 +227,7 @@ func (p *Processor) SignBTCPayment(
 	// that matters happens in CheckBTCBatch, against the package hash the chain
 	// finalized, signature included.
 	raw := dataFixed.AdditionalFixedMessage
-	if _, _, err := btcenvelope.SplitPackage(raw); err != nil {
+	if _, _, err := csp.SplitPackage(raw); err != nil {
 		return nil, nil, err
 	}
 
@@ -251,7 +250,7 @@ func (p *Processor) SignBTCPayment(
 	}
 
 	p.RLock()
-	keys, err := loadKeys(p.Storage, instr.WalletID, keyIDs, dataFixed, publicwallets.BTCType, publicwallets.BTCSignAlgo)
+	keys, err := loadKeys(p.Storage, instr.WalletID, keyIDs, dataFixed, publicwallets.BTCKeyTypes, publicwallets.BTCSignAlgo)
 	p.RUnlock()
 	if err != nil {
 		return nil, nil, err
@@ -272,7 +271,11 @@ func (p *Processor) SignBTCPayment(
 		return nil, nil, errors.New("unexpected submission tag")
 	}
 
-	resp := types.BTCSignResponse{Txid: instr.Txid}
+	// The txid is the envelope's: the instruction is chain-neutral, committing
+	// to Bitcoin's facts by hash and naming none of them, and the envelope is
+	// the thing being signed. Every batch was bound to the same package, so any
+	// one of them names it.
+	resp := types.BTCSignResponse{Txid: batches[0].Txid()}
 	for i, w := range keys {
 		sigs, serr := w.SignBTCBatch(ctx, batches[i])
 		if serr != nil {

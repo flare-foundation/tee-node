@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,8 +17,8 @@ import (
 	"github.com/flare-foundation/fcc-node/internal/settings"
 	"github.com/flare-foundation/fcc-node/internal/testutils"
 	walletstorage "github.com/flare-foundation/fcc-node/internal/wallets"
-	"github.com/flare-foundation/fcc-node/pkg/btcenvelope"
 	"github.com/flare-foundation/fcc-node/pkg/types"
+	"github.com/flare-foundation/fcc-node/pkg/utils"
 	wallets "github.com/flare-foundation/fcc-node/pkg/wallets"
 
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
@@ -602,17 +603,26 @@ func TestSignXRPLInvalidPrivateKey(t *testing.T) {
 func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosigners []common.Address, cosignersThreshold uint64) *instruction.DataFixed {
 	t.Helper()
 
+	// The set is the wallet's own key and two others, as the envelope carries
+	// them: raw serializations of m/87'/coin'. A wallet stored under a key type
+	// that names no coin still gets a set of its seed's testBTC key, so that
+	// only the stored key type is wrong.
+	keyType := wal.KeyType
+	if !slices.Contains(wallets.BTCKeyTypes, keyType) {
+		keyType = wallets.TestBTCType
+	}
 	signers := make([][]byte, 3)
 	for i := range signers {
-		key := wal
+		key := &wallets.Wallet{SigningAlgo: wallets.BTCSignAlgo, KeyType: keyType, PrivateKey: wal.PrivateKey}
 		if i > 0 {
 			seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
 			require.NoError(t, err)
-			key = &wallets.Wallet{SigningAlgo: wallets.BTCSignAlgo, PrivateKey: seed}
+			key.PrivateKey = seed
 		}
 		pub, err := key.PubKey()
 		require.NoError(t, err)
-		signers[i] = pub
+		signers[i], err = csp.DecodeXpub(string(pub))
+		require.NoError(t, err)
 	}
 
 	prevTxid := chainhash.Hash{0x77}
@@ -624,8 +634,8 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 
 	proposer, err := crypto.GenerateKey()
 	require.NoError(t, err)
-	env := btcenvelope.Envelope{
-		Version: 1, WalletID: s.walletID, SourceID: wallets.BTCSourceID, EligibleGeneration: 1, PaymentCount: 1,
+	env := csp.Envelope{
+		Version: csp.EnvelopeVersion, WalletID: s.walletID, SourceID: utils.ToHash("testBTC"), EligibleGeneration: 1, PaymentCount: 1,
 		RawUnsignedTx:   buf.Bytes(),
 		Inputs:          []csp.Input{{Txid: prevTxid, Vout: 0, ValueSat: 20_000, Chain: 0, Index: 0}},
 		ProposerAddress: crypto.PubkeyToAddress(proposer.PublicKey),
@@ -669,7 +679,7 @@ func TestSignBTCCosignerValidationThreshold(t *testing.T) {
 	cos1Priv, _ := crypto.GenerateKey()
 	cos2Priv, _ := crypto.GenerateKey()
 	cos3Priv, _ := crypto.GenerateKey()
-	wal := setup.createWallet(t, 1, wallets.BTCType, wallets.BTCSignAlgo, []common.Address{crypto.PubkeyToAddress(cos1Priv.PublicKey), crypto.PubkeyToAddress(cos2Priv.PublicKey), crypto.PubkeyToAddress(cos3Priv.PublicKey)}, 2)
+	wal := setup.createWallet(t, 1, wallets.TestBTCType, wallets.BTCSignAlgo, []common.Address{crypto.PubkeyToAddress(cos1Priv.PublicKey), crypto.PubkeyToAddress(cos2Priv.PublicKey), crypto.PubkeyToAddress(cos3Priv.PublicKey)}, 2)
 
 	// Instruction with only 1 cosigner -> should fail
 	instr := setup.buildBTCPayment(t, wal, wal.Cosigners[:1], 1)
@@ -694,6 +704,25 @@ func TestSignBTCCosignerValidationThreshold(t *testing.T) {
 	var resp types.BTCSignResponse
 	require.NoError(t, json.Unmarshal(data, &resp))
 	require.Len(t, resp.Signatures, 1)
+
+	// The txid is the envelope's transaction: the instruction names none.
+	env, _, err := csp.SplitPackage(instr.AdditionalFixedMessage)
+	require.NoError(t, err)
+	require.Equal(t, common.Hash(csp.TxidOf(env)), resp.Txid)
+}
+
+// Both Bitcoin key types sign: BTC for mainnet, testBTC for every test
+// network, each only under its own coin.
+func TestSignBTCSignsUnderEitherBitcoinKeyType(t *testing.T) {
+	for _, kt := range wallets.BTCKeyTypes {
+		setup := setupSignTest(t)
+		wal := setup.createWallet(t, 1, kt, wallets.BTCSignAlgo, []common.Address{}, 0)
+		data, _, err := setup.processor.SignBTCPayment(context.Background(), types.Threshold, setup.buildBTCPayment(t, wal, nil, 0), nil, nil, nil)
+		require.NoError(t, err)
+		var resp types.BTCSignResponse
+		require.NoError(t, json.Unmarshal(data, &resp))
+		require.Len(t, resp.Signatures, 1)
+	}
 }
 
 func TestSignBTCInvalidKeyTypeRejection(t *testing.T) {
@@ -740,8 +769,8 @@ func TestSignBTCEndChecksButDoesNotSign(t *testing.T) {
 	// A batch built for another machine's key, pointed at this one.
 	seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
 	require.NoError(t, err)
-	outsider := &wallets.Wallet{KeyID: wal.KeyID, SigningAlgo: wallets.BTCSignAlgo, PrivateKey: seed}
+	outsider := &wallets.Wallet{KeyID: wal.KeyID, KeyType: wal.KeyType, SigningAlgo: wallets.BTCSignAlgo, PrivateKey: seed}
 	instr = setup.buildBTCPayment(t, outsider, nil, 0)
 	_, _, err = setup.processor.SignBTCPayment(context.Background(), types.End, instr, nil, nil, nil)
-	require.ErrorContains(t, err, "not among the envelope's signing keys")
+	require.ErrorContains(t, err, "is not among the envelope's 3 signing keys")
 }

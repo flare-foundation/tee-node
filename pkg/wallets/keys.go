@@ -47,6 +47,14 @@ type WalletStatus struct {
 
 // GenerateNewKey creates a wallet from the key generate instruction payload.
 func GenerateNewKey(kg wallet.IWalletKeyManagerKeyGenerate) (*Wallet, error) {
+	// A Bitcoin key is published under the coin its key type names, so a key
+	// type that names none could never publish a key. It is refused here,
+	// before anything is generated or stored.
+	if IsBTC(kg.SigningAlgo) {
+		if _, err := BTCKeyParams(kg.KeyType); err != nil {
+			return nil, err
+		}
+	}
 	sk, err := GenerateKey(kg.SigningAlgo)
 	if err != nil {
 		return nil, err
@@ -148,18 +156,19 @@ func (w *Wallet) KeyExistenceProof(teeID common.Address) (*wallet.IWalletKeyMana
 }
 
 // SignBTCInput signs one BIP-143 sighash with the key at the given derivation
-// coordinates below m/87'.
+// coordinates below m/87'/coin', the coin this wallet's key type names.
 //
 // The sighash is already a double SHA-256, so it is signed as-is: hashing it
 // again would produce a signature no Bitcoin verifier accepts.
-func (w *Wallet) SignBTCInput(coin, account uint32, chain uint8, index uint32, sighash []byte) ([]byte, error) {
-	if w.SigningAlgo != BTCSignAlgo {
-		return nil, errors.New("wallet is not a bitcoin wallet")
+func (w *Wallet) SignBTCInput(account uint32, chain uint8, index uint32, sighash []byte) ([]byte, error) {
+	params, err := w.btcParams()
+	if err != nil {
+		return nil, err
 	}
 	if len(sighash) != 32 {
 		return nil, fmt.Errorf("sighash is %d bytes, want 32", len(sighash))
 	}
-	key, err := BTCDeriveKey(w.PrivateKey, coin, account, chain, index)
+	key, err := BTCDeriveKey(w.PrivateKey, params, account, chain, index)
 	if err != nil {
 		return nil, err
 	}
@@ -172,11 +181,12 @@ func (w *Wallet) SignBTCInput(coin, account uint32, chain uint8, index uint32, s
 
 // BTCPubKey returns the compressed public key at the given coordinates, which
 // is what the witness script for that address is built from.
-func (w *Wallet) BTCPubKey(coin, account uint32, chain uint8, index uint32) ([]byte, error) {
-	if w.SigningAlgo != BTCSignAlgo {
-		return nil, errors.New("wallet is not a bitcoin wallet")
+func (w *Wallet) BTCPubKey(account uint32, chain uint8, index uint32) ([]byte, error) {
+	params, err := w.btcParams()
+	if err != nil {
+		return nil, err
 	}
-	key, err := BTCDeriveKey(w.PrivateKey, coin, account, chain, index)
+	key, err := BTCDeriveKey(w.PrivateKey, params, account, chain, index)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +210,11 @@ func (w *Wallet) Sign(msg []byte) ([]byte, error) {
 		prv := ToECDSAUnsafe(w.PrivateKey)
 		return signVRF(prv, msg)
 	case BTCSignAlgo:
-		prv, err := btcPurposePrivateKey(w.PrivateKey)
+		params, err := w.btcParams()
+		if err != nil {
+			return nil, err
+		}
+		prv, err := btcWalletPrivateKey(w.PrivateKey, params)
 		if err != nil {
 			return nil, err
 		}
@@ -228,7 +242,7 @@ func VerifySignature(msg, signature, publicKey []byte, signingAlgo common.Hash) 
 
 // CheckPublicKey reports whether a public key is in the form a wallet of the
 // signing algorithm publishes: a secp256k1 point as X || Y, or for Bitcoin an
-// extended public key at m/87'.
+// extended public key at m/87'/coin' in Base58Check.
 func CheckPublicKey(publicKey []byte, signingAlgo common.Hash) error {
 	switch signingAlgo {
 	case XRPSignAlgo, EVMSignAlgo, VRFAlgo:
@@ -266,14 +280,19 @@ func (w *Wallet) PubKey() ([]byte, error) {
 		return types.PubKeyToBytes(&prv.PublicKey), nil
 
 	case BTCSignAlgo:
-		// The extended public key at m/87' in its 78-byte BIP-32
-		// serialization, rather than a point.
-		key, err := btcPublishedKey(w.PrivateKey)
+		// The extended public key at m/87'/coin' in Base58Check, rather than a
+		// point: the form both wallet registries hold. The key type names the
+		// coin, and a wallet without a Bitcoin key type publishes nothing.
+		params, err := w.btcParams()
+		if err != nil {
+			return nil, err
+		}
+		key, err := btcPublishedKey(w.PrivateKey, params)
 		if err != nil {
 			return nil, fmt.Errorf("cannot derive the extended public key: %w", err)
 		}
 
-		return key, nil
+		return []byte(key), nil
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}
