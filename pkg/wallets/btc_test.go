@@ -2,6 +2,7 @@ package wallets_test
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"math/big"
 	"testing"
@@ -347,6 +348,42 @@ func TestSignBTCInputProducesAVerifiableSignature(t *testing.T) {
 	otherPub, err := w.BTCPubKey(0, 0, 1)
 	require.NoError(t, err)
 	assert.Error(t, verifyDER(sig, sighash, otherPub), "signature verified under the key of another address")
+}
+
+// The nonce is RFC 6979's, so a retried batch signs exactly as before: the
+// machine signs with libsecp256k1, and each signature must be byte for byte
+// what btcec's own RFC 6979 signer produces for the same key and sighash —
+// strict DER, low S, verifying under the leaf key.
+func TestSignBTCInputIsDeterministicRFC6979(t *testing.T) {
+	w := btcWallet(t)
+	params, err := wallets.BTCKeyParams(w.KeyType)
+	require.NoError(t, err)
+
+	for i := range 64 {
+		sighash := make([]byte, 32)
+		_, err := rand.Read(sighash)
+		require.NoError(t, err)
+		index := uint32(i)
+
+		sig, err := w.SignBTCInput(0, 0, index, sighash)
+		require.NoError(t, err)
+		again, err := w.SignBTCInput(0, 0, index, sighash)
+		require.NoError(t, err)
+		require.Equal(t, sig, again, "signing the same sighash twice gave two signatures")
+
+		leaf, err := wallets.BTCDeriveKey(w.PrivateKey, params, 0, 0, index)
+		require.NoError(t, err)
+		priv, err := leaf.ECPrivKey()
+		require.NoError(t, err)
+		want := btcecdsa.Sign(priv, sighash).Serialize()
+		require.Equal(t, want, sig, "the signature is not btcec's RFC 6979 signature")
+
+		parsedSig, err := btcecdsa.ParseDERSignature(sig)
+		require.NoError(t, err, "not strict DER")
+		s := parsedSig.S()
+		require.False(t, s.IsOverHalfOrder(), "a high-S signature")
+		require.True(t, parsedSig.Verify(sighash, priv.PubKey()))
+	}
 }
 
 // A sighash is already a double SHA-256; anything else is a caller error.

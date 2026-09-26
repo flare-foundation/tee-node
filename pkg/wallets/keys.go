@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"math/big"
 
-	btcecdsa "github.com/btcsuite/btcd/btcec/v2/ecdsa"
-
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 
@@ -159,7 +157,8 @@ func (w *Wallet) KeyExistenceProof(teeID common.Address) (*wallet.IWalletKeyMana
 // coordinates below m/87'/coin', the coin this wallet's key type names.
 //
 // The sighash is already a double SHA-256, so it is signed as-is: hashing it
-// again would produce a signature no Bitcoin verifier accepts.
+// again would produce a signature no Bitcoin verifier accepts. How it is signed,
+// and why the signature is checked before it is returned, is signBTCSighash's.
 func (w *Wallet) SignBTCInput(account uint32, chain uint8, index uint32, sighash []byte) ([]byte, error) {
 	params, err := w.btcParams()
 	if err != nil {
@@ -176,7 +175,7 @@ func (w *Wallet) SignBTCInput(account uint32, chain uint8, index uint32, sighash
 	if err != nil {
 		return nil, fmt.Errorf("extracting private key: %w", err)
 	}
-	return btcecdsa.Sign(priv, sighash).Serialize(), nil
+	return signBTCSighash(priv, sighash)
 }
 
 // BTCPubKey returns the compressed public key at the given coordinates, which
