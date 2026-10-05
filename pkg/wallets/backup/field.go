@@ -111,7 +111,7 @@ func FieldFor(keyType, signingAlgo common.Hash) (*Field, error) {
 	case wallets.EVMSignAlgo, wallets.XRPSignAlgo, wallets.VRFAlgo:
 		return fieldSecp256k1Order, nil
 	case wallets.BTCSignAlgo:
-		// A BIP-32 seed is 32 bytes of entropy with no bound below 2^256.
+		// A seed can exceed the secp256k1 group order.
 		return fieldPrimeAbove256, nil
 	default:
 		return nil, fmt.Errorf("no secret sharing field defined for key type %s with signing algorithm %s", keyType, signingAlgo)

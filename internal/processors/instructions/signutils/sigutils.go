@@ -18,14 +18,9 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/signing/signer"
 )
 
-// loadKeys fetches the keys for the given keyIDs and checks that each has one
-// of the key types and the signing algorithm the action needs, and the
-// instruction's cosigners. Must be called with the storage read lock held.
-//
-// A chain can have more than one key type: Bitcoin's names the coin, BTC for
-// mainnet and testBTC for its test networks, and a batch is signed by either.
-//
-// The keys are copies, so what is done with them afterwards needs no lock.
+// loadKeys fetches the keys for keyIDs and checks that each has one of the key
+// types, the signing algorithm and the instruction's cosigners. Must be called
+// with the storage read lock held. The returned keys are copies.
 func loadKeys(storage *walletstorage.Storage, walletID [32]byte, keyIDs []uint64, dataFixed *instruction.DataFixed, keyTypes []common.Hash, signingAlgo common.Hash) ([]*wallets.Wallet, error) {
 	keys := make([]*wallets.Wallet, 0, len(keyIDs))
 	for _, keyID := range keyIDs {
@@ -49,8 +44,7 @@ func loadKeys(storage *walletstorage.Storage, walletID [32]byte, keyIDs []uint64
 	return keys, nil
 }
 
-// xrplPrivateKeys reads each key as the secp256k1 scalar an XRPL signature is
-// made with.
+// xrplPrivateKeys converts the keys to secp256k1 private keys.
 func xrplPrivateKeys(keys []*wallets.Wallet) ([]*ecdsa.PrivateKey, error) {
 	privateKeys := make([]*ecdsa.PrivateKey, 0, len(keys))
 	for _, key := range keys {

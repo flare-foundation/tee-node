@@ -192,21 +192,9 @@ func (p *Processor) SignXRPLPayment(
 	return []byte{}, nil, nil
 }
 
-// SignBTCPayment signs a settled CSP batch.
-//
-// Two payloads arrive together and neither is sufficient alone. OriginalMessage
-// is what the CHAIN decided — account, sequence position, attempt, anchor,
-// nonce, proposal hash — and it is small and finalized. AdditionalFixedMessage
-// is the envelope the data providers fetched from the DAL, carrying the
-// transaction itself, and it is large and untrusted. The proposal hash is what
-// joins them, and CheckBTCBatch refuses to proceed unless it does.
-//
-// Unlike the XRPL path there is no fee schedule and no delayed re-signing:
-// Bitcoin escalates fees through the fee-bumper's P2A child RBF, so a batch is
-// signed exactly once per attempt.
-//
-// Every key checks the batch at both Threshold and End, since End reports
-// whether the Threshold step went through; only Threshold signs it.
+// SignBTCPayment checks a settled CSP batch and, at Threshold, signs it.
+// OriginalMessage is the finalized instruction and AdditionalFixedMessage the
+// proposal package, bound to it by the package hash.
 func (p *Processor) SignBTCPayment(
 	ctx context.Context,
 	submissionTag types.SubmissionTag,
@@ -222,12 +210,8 @@ func (p *Processor) SignBTCPayment(
 	if len(dataFixed.AdditionalFixedMessage) == 0 {
 		return nil, nil, errors.New("no proposal envelope was attached to the instruction")
 	}
-	// AdditionalFixedMessage carries the PACKAGE the relay client fetched. It is
-	// only split here, to fail early and legibly on obvious rubbish; the binding
-	// that matters happens in CheckBTCBatch, against the package hash the chain
-	// finalized, signature included.
-	raw := dataFixed.AdditionalFixedMessage
-	if _, _, err := csp.SplitPackage(raw); err != nil {
+	// early check
+	if _, _, err := csp.SplitPackage(dataFixed.AdditionalFixedMessage); err != nil {
 		return nil, nil, err
 	}
 
@@ -242,9 +226,7 @@ func (p *Processor) SignBTCPayment(
 		return nil, nil, err
 	}
 
-	// Timeout check before touching key material: an expired context means the
-	// quorum has moved on, and signing anyway only produces a signature nobody
-	// will collect.
+	// Timeout check before locking wallet storage
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -258,7 +240,7 @@ func (p *Processor) SignBTCPayment(
 
 	batches := make([]*publicwallets.BTCBatch, len(keys))
 	for i, w := range keys {
-		if batches[i], err = w.CheckBTCBatch(instr, raw, chainID); err != nil {
+		if batches[i], err = w.CheckBTCBatch(instr, dataFixed.AdditionalFixedMessage, chainID); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -271,10 +253,7 @@ func (p *Processor) SignBTCPayment(
 		return nil, nil, errors.New("unexpected submission tag")
 	}
 
-	// The txid is the envelope's: the instruction is chain-neutral, committing
-	// to Bitcoin's facts by hash and naming none of them, and the envelope is
-	// the thing being signed. Every batch was bound to the same package, so any
-	// one of them names it.
+	// All batches are bound to the same package, so they share a txid.
 	resp := types.BTCSignResponse{Txid: batches[0].Txid()}
 	for i, w := range keys {
 		sigs, serr := w.SignBTCBatch(ctx, batches[i])

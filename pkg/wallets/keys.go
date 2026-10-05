@@ -45,9 +45,7 @@ type WalletStatus struct {
 
 // GenerateNewKey creates a wallet from the key generate instruction payload.
 func GenerateNewKey(kg wallet.IWalletKeyManagerKeyGenerate) (*Wallet, error) {
-	// A Bitcoin key is published under the coin its key type names, so a key
-	// type that names none could never publish a key. It is refused here,
-	// before anything is generated or stored.
+	// A Bitcoin key needs a key type that names its coin.
 	if IsBTC(kg.SigningAlgo) {
 		if _, err := BTCKeyParams(kg.KeyType); err != nil {
 			return nil, err
@@ -153,12 +151,8 @@ func (w *Wallet) KeyExistenceProof(teeID common.Address) (*wallet.IWalletKeyMana
 	}, nil
 }
 
-// SignBTCInput signs one BIP-143 sighash with the key at the given derivation
-// coordinates below m/87'/coin', the coin this wallet's key type names.
-//
-// The sighash is already a double SHA-256, so it is signed as-is: hashing it
-// again would produce a signature no Bitcoin verifier accepts. How it is signed,
-// and why the signature is checked before it is returned, is signBTCSighash's.
+// SignBTCInput signs a BIP-143 sighash, without further hashing, with the key
+// at the given coordinates below m/87'/coin'.
 func (w *Wallet) SignBTCInput(account uint32, chain uint8, index uint32, sighash []byte) ([]byte, error) {
 	params, err := w.btcParams()
 	if err != nil {
@@ -178,8 +172,8 @@ func (w *Wallet) SignBTCInput(account uint32, chain uint8, index uint32, sighash
 	return signBTCSighash(priv, sighash)
 }
 
-// BTCPubKey returns the compressed public key at the given coordinates, which
-// is what the witness script for that address is built from.
+// BTCPubKey returns the compressed public key at the given coordinates below
+// m/87'/coin'.
 func (w *Wallet) BTCPubKey(account uint32, chain uint8, index uint32) ([]byte, error) {
 	params, err := w.btcParams()
 	if err != nil {
@@ -239,9 +233,9 @@ func VerifySignature(msg, signature, publicKey []byte, signingAlgo common.Hash) 
 	}
 }
 
-// CheckPublicKey reports whether a public key is in the form a wallet of the
-// signing algorithm publishes: a secp256k1 point as X || Y, or for Bitcoin an
-// extended public key at m/87'/coin' in Base58Check.
+// CheckPublicKey checks that a public key has the form the signing algorithm
+// publishes: a 64-byte secp256k1 point, or for Bitcoin a Base58Check extended
+// public key at m/87'/coin'.
 func CheckPublicKey(publicKey []byte, signingAlgo common.Hash) error {
 	switch signingAlgo {
 	case XRPSignAlgo, EVMSignAlgo, VRFAlgo:
@@ -279,9 +273,7 @@ func (w *Wallet) PubKey() ([]byte, error) {
 		return types.PubKeyToBytes(&prv.PublicKey), nil
 
 	case BTCSignAlgo:
-		// The extended public key at m/87'/coin' in Base58Check, rather than a
-		// point: the form both wallet registries hold. The key type names the
-		// coin, and a wallet without a Bitcoin key type publishes nothing.
+		// The Base58Check extended public key at m/87'/coin'.
 		params, err := w.btcParams()
 		if err != nil {
 			return nil, err
@@ -307,8 +299,7 @@ func GenerateKey(signingAlgo common.Hash) ([]byte, error) {
 		}
 		return common.BigToHash(sk.D).Bytes(), nil
 	case BTCSignAlgo:
-		// A hierarchy, not a single key: what is stored is the seed every
-		// per-input signing key is derived from.
+		// A BIP-32 seed; signing keys are derived from it.
 		return generateBTCMaster()
 	default:
 		return nil, errors.New("unsupported signing algorithm")

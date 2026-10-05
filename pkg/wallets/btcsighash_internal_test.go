@@ -9,9 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A signature is released only if it verifies under its own key, the way a
-// Bitcoin node will check it. These are the forms a faulty computation could
-// leave, each of which must be held back.
+// verifyBTCSignature rejects faulty and non-standard signatures.
 func TestASignatureThatDoesNotVerifyIsNotReleased(t *testing.T) {
 	priv, err := btcec.NewPrivateKey()
 	require.NoError(t, err)
@@ -24,7 +22,7 @@ func TestASignatureThatDoesNotVerifyIsNotReleased(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, verifyBTCSignature(priv.PubKey(), sighash, der))
 
-	// A fault in R or S: one bit anywhere in either.
+	// One flipped bit in R or S.
 	sig, err := btcecdsa.ParseDERSignature(der)
 	require.NoError(t, err)
 	r, s := sig.R(), sig.S()
@@ -43,16 +41,14 @@ func TestASignatureThatDoesNotVerifyIsNotReleased(t *testing.T) {
 	// Not strict DER: a trailing byte.
 	assert.ErrorContains(t, verifyBTCSignature(priv.PubKey(), sighash, append(append([]byte{}, der...), 0x00)), "not strict DER")
 
-	// High S verifies mathematically but is non-standard, and a node refuses
-	// to relay it.
+	// High S is non-standard.
 	r, s = sig.R(), sig.S()
 	s.Negate()
 	highS := btcecdsa.NewSignature(&r, &s)
 	assert.ErrorContains(t, verifyBTCSignature(priv.PubKey(), sighash, serializeUnnormalized(t, highS)), "high S")
 }
 
-// serializeUnnormalized writes a signature's DER without the low-S
-// normalization btcec's Serialize applies, so a high S survives.
+// serializeUnnormalized returns a signature's DER without low-S normalization.
 func serializeUnnormalized(t *testing.T, sig *btcecdsa.Signature) []byte {
 	t.Helper()
 	r, s := sig.R(), sig.S()

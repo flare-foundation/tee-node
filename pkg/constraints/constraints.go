@@ -76,9 +76,7 @@ func CheckSize(data *instruction.DataFixed) error {
 // CheckSizeVariableMessages enforces size limits on variable messages for the
 // given instruction command.
 func CheckSizeVariableMessages(opCommand common.Hash, variableMessages []hexutil.Bytes) error {
-	// Variable-message limits do not vary by chain, so the opType is left zero
-	// here rather than threaded through every caller: it only selects the
-	// Bitcoin FIXED-message allowance, which this function does not consult.
+	// The opType only affects the fixed-message limit.
 	c, err := constraints(common.Hash{}, opCommand)
 	if err != nil {
 		return err

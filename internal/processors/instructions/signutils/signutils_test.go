@@ -88,7 +88,7 @@ func TestSignXRPLPaymentTransaction(t *testing.T) {
 	})
 }
 
-// signTestSetup provides common setup and helpers for XRP signing tests
+// signTestSetup provides common setup and helpers for signing tests
 type signTestSetup struct {
 	testNode  *node.Node
 	wStorage  *walletstorage.Storage
@@ -598,15 +598,13 @@ func TestSignXRPLInvalidPrivateKey(t *testing.T) {
 	require.Error(t, err)
 }
 
-// buildBTCPayment returns a settled 2-of-3 batch spending one input of the
-// stored wallet, with the given cosigner data on the instruction.
+// buildBTCPayment returns a 2-of-3 batch instruction for the wallet with the
+// given cosigner data.
 func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosigners []common.Address, cosignersThreshold uint64) *instruction.DataFixed {
 	t.Helper()
 
-	// The set is the wallet's own key and two others, as the envelope carries
-	// them: raw serializations of m/87'/coin'. A wallet stored under a key type
-	// that names no coin still gets a set of its seed's testBTC key, so that
-	// only the stored key type is wrong.
+	// The wallet's key and two others. A wallet whose key type names no coin
+	// gets its testBTC key, so only the stored key type is wrong.
 	keyType := wal.KeyType
 	if !slices.Contains(wallets.BTCKeyTypes, keyType) {
 		keyType = wallets.TestBTCType
@@ -670,9 +668,6 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 	}
 }
 
-// A bitcoin batch is held to the wallet's cosigners exactly as an XRP payment
-// is: an instruction naming fewer of them, none at all, or another threshold
-// is refused before any key is used.
 func TestSignBTCCosignerValidationThreshold(t *testing.T) {
 	setup := setupSignTest(t)
 
@@ -686,8 +681,7 @@ func TestSignBTCCosignerValidationThreshold(t *testing.T) {
 	_, _, err := setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.ErrorContains(t, err, "the number of provided cosigners does not match the number of saved cosigners")
 
-	// Instruction naming no cosigners at all -> should fail, or the data
-	// providers alone could authorize a spend
+	// Instruction with no cosigners -> should fail
 	instr = setup.buildBTCPayment(t, wal, nil, 0)
 	_, _, err = setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.ErrorContains(t, err, "the number of provided cosigners does not match the number of saved cosigners")
@@ -705,14 +699,11 @@ func TestSignBTCCosignerValidationThreshold(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &resp))
 	require.Len(t, resp.Signatures, 1)
 
-	// The txid is the envelope's transaction: the instruction names none.
 	env, _, err := csp.SplitPackage(instr.AdditionalFixedMessage)
 	require.NoError(t, err)
 	require.Equal(t, common.Hash(csp.TxidOf(env)), resp.Txid)
 }
 
-// Both Bitcoin key types sign: BTC for mainnet, testBTC for every test
-// network, each only under its own coin.
 func TestSignBTCSignsUnderEitherBitcoinKeyType(t *testing.T) {
 	for _, kt := range wallets.BTCKeyTypes {
 		setup := setupSignTest(t)
@@ -738,8 +729,7 @@ func TestSignBTCInvalidKeyTypeRejection(t *testing.T) {
 func TestSignBTCInvalidSigningAlgoRejection(t *testing.T) {
 	setup := setupSignTest(t)
 
-	// BTC type with XRP algo -> should fail on signing algo. The batch is built
-	// for a real bitcoin key, then pointed at the mislabelled one.
+	// BTC type with XRP algo -> should fail on signing algo
 	btcWal := setup.createWallet(t, 1, wallets.BTCType, wallets.BTCSignAlgo, []common.Address{}, 0)
 	setup.createWallet(t, 2, wallets.BTCType, wallets.XRPSignAlgo, []common.Address{}, 0)
 	pointed := *btcWal
@@ -749,9 +739,7 @@ func TestSignBTCInvalidSigningAlgoRejection(t *testing.T) {
 	require.ErrorContains(t, err, "algorithm")
 }
 
-// End reports whether the Threshold step went through, so it checks the batch
-// as signing would but signs nothing: the answer is empty, and a package the
-// chain did not finalize, or a set this machine is not in, is still refused.
+// At End the batch is checked but not signed.
 func TestSignBTCEndChecksButDoesNotSign(t *testing.T) {
 	setup := setupSignTest(t)
 	wal := setup.createWallet(t, 1, wallets.BTCType, wallets.BTCSignAlgo, []common.Address{}, 0)
@@ -766,7 +754,7 @@ func TestSignBTCEndChecksButDoesNotSign(t *testing.T) {
 	_, _, err = setup.processor.SignBTCPayment(context.Background(), types.End, instr, nil, nil, nil)
 	require.ErrorContains(t, err, "does not match the finalized package hash")
 
-	// A batch built for another machine's key, pointed at this one.
+	// Signing set without this machine's key -> should fail
 	seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
 	require.NoError(t, err)
 	outsider := &wallets.Wallet{KeyID: wal.KeyID, KeyType: wal.KeyType, SigningAlgo: wallets.BTCSignAlgo, PrivateKey: seed}

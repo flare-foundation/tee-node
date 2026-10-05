@@ -22,8 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// btcWallet is a testBTC wallet: the key type every test network's wallet has,
-// and the one the end-to-end harness runs.
+// btcWallet returns a new testBTC wallet.
 func btcWallet(t *testing.T) *wallets.Wallet {
 	t.Helper()
 	return btcWalletOfType(t, wallets.TestBTCType)
@@ -41,7 +40,7 @@ func btcWalletOfType(t *testing.T, keyType common.Hash) *wallets.Wallet {
 	}
 }
 
-// asKeyType is the same seed held under another key type.
+// asKeyType returns a copy of the wallet under another key type.
 func asKeyType(w *wallets.Wallet, keyType common.Hash) *wallets.Wallet {
 	c := *w
 	c.KeyType = keyType
@@ -51,8 +50,6 @@ func asKeyType(w *wallets.Wallet, keyType common.Hash) *wallets.Wallet {
 func TestGenerateProducesABIP32Seed(t *testing.T) {
 	seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
 	require.NoError(t, err)
-	// A scalar would be exactly 32 bytes too, so length alone proves little —
-	// what matters is that BIP-32 accepts it as seed material.
 	_, err = hdkeychain.NewMaster(seed, &chaincfg.MainNetParams)
 	require.NoError(t, err, "generated material is not a usable BIP-32 seed")
 
@@ -61,11 +58,8 @@ func TestGenerateProducesABIP32Seed(t *testing.T) {
 	assert.NotEqual(t, seed, other, "two generated seeds are identical")
 }
 
-// The published material must be the EXTENDED public key at m/87'/coin', in
-// Base58Check, the coin the one its key type names. A bare point cannot derive
-// anything, a key at any other level would derive different addresses than the
-// other key holders expect, and a key under the other coin was published for
-// the other kind of network.
+// The published key is the Base58Check extended public key at m/87'/coin',
+// with the coin the key type names.
 func TestPublishedKeyIsTheWalletLevelOfItsKeyType(t *testing.T) {
 	for _, c := range []struct {
 		keyType common.Hash
@@ -78,8 +72,7 @@ func TestPublishedKeyIsTheWalletLevelOfItsKeyType(t *testing.T) {
 		w := btcWalletOfType(t, c.keyType)
 		published := publishedKeyOf(t, w)
 
-		// btcd derives the same key independently, and its standard
-		// serialization must be what the machine publishes.
+		// Compare with btcd's own derivation and serialization.
 		master, err := hdkeychain.NewMaster(w.PrivateKey, c.params)
 		require.NoError(t, err)
 		purpose, err := master.Derive(hdkeychain.HardenedKeyStart + wallets.BTCPurpose)
@@ -98,8 +91,7 @@ func TestPublishedKeyIsTheWalletLevelOfItsKeyType(t *testing.T) {
 	}
 }
 
-// One seed under the two key types publishes two unrelated keys: the coin is a
-// hardened step, so neither can be computed from the other.
+// One seed under the two key types publishes unrelated keys.
 func TestTheKeyTypeChoosesTheCoin(t *testing.T) {
 	w := btcWalletOfType(t, wallets.BTCType)
 	mainnet := parsed(t, publishedKeyOf(t, w))
@@ -113,8 +105,7 @@ func TestTheKeyTypeChoosesTheCoin(t *testing.T) {
 		"the two coins share a key")
 }
 
-// A Bitcoin wallet whose key type names no coin publishes and signs nothing:
-// it is refused rather than derived under a guess.
+// A Bitcoin wallet whose key type names no coin is refused.
 func TestABitcoinWalletNeedsABitcoinKeyType(t *testing.T) {
 	for _, kt := range []string{"XRP", "DOGE", "testDOGE", ""} {
 		w := btcWalletOfType(t, utils.ToHash(kt))
@@ -133,8 +124,6 @@ func TestABitcoinWalletNeedsABitcoinKeyType(t *testing.T) {
 		assert.NoError(t, err)
 	}
 
-	// KEY_GENERATE refuses such a key before one exists, so nothing is stored
-	// that could never publish.
 	_, err := wallets.GenerateNewKey(wallet.IWalletKeyManagerKeyGenerate{
 		KeyType:     utils.ToHash("XRP"),
 		SigningAlgo: wallets.BTCSignAlgo,
@@ -142,9 +131,7 @@ func TestABitcoinWalletNeedsABitcoinKeyType(t *testing.T) {
 	assert.ErrorContains(t, err, "is not a Bitcoin key type")
 }
 
-// Public derivation from the published key must reach exactly the keys the
-// machine signs with. This is what lets the verifier and the proposer derive
-// the wallet's addresses from published keys alone.
+// Public derivation from the published key reaches the signing keys.
 func TestPublishedKeyDerivesTheSigningKeys(t *testing.T) {
 	for _, kt := range []common.Hash{wallets.BTCType, wallets.TestBTCType} {
 		w := btcWalletOfType(t, kt)
@@ -178,9 +165,7 @@ func TestPublishedKeyDerivesTheSigningKeys(t *testing.T) {
 	}
 }
 
-// A new key carries no settings. confirmKey requires an empty settingsVersion
-// and settings, and the TEE signs them into the existence proof, so a key
-// generated with anything there could never be confirmed.
+// A new key has no settings; confirmKey requires them to be empty.
 func TestNewKeyHasNoSettings(t *testing.T) {
 	w, err := wallets.GenerateNewKey(wallet.IWalletKeyManagerKeyGenerate{
 		KeyType:     wallets.TestBTCType,
@@ -195,8 +180,7 @@ func TestNewKeyHasNoSettings(t *testing.T) {
 	assert.Equal(t, wallets.TestBTCType, common.Hash(proof.KeyType), "the proof does not name the key type the key was generated for")
 }
 
-// A wallet signs its own protocol messages, such as its backups, with the key
-// at m/87'/coin', and anyone holding the published key can verify them.
+// Sign uses the key at m/87'/coin' and verifies under the published key.
 func TestSignVerifiesUnderThePublishedKey(t *testing.T) {
 	w := btcWallet(t)
 	msg := []byte("backup split")
@@ -206,8 +190,7 @@ func TestSignVerifiesUnderThePublishedKey(t *testing.T) {
 	require.Len(t, sig, 65, "not the recoverable [R || S || V] form the other algorithms use")
 	require.NoError(t, wallets.VerifySignature(msg, sig, publishedKeyOf(t, w), wallets.BTCSignAlgo))
 
-	// Independently of the verifier: the signature is over the double SHA-256
-	// of the message, by the key the published extended key holds.
+	// Check directly: the signature is over sha256d(msg) by the published key.
 	recovered, err := crypto.SigToPub(chainhash.DoubleHashB(msg), sig)
 	require.NoError(t, err)
 	want, err := parsed(t, publishedKeyOf(t, w)).ECPubKey()
@@ -229,8 +212,7 @@ func TestVerifySignatureRejectsTheWrongKeyMessageOrForm(t *testing.T) {
 	err = wallets.VerifySignature([]byte("another message"), sig, published, wallets.BTCSignAlgo)
 	assert.ErrorContains(t, err, "signer mismatch", "verified a signature over another message")
 
-	// The same signature in its high-S form recovers the same key, and must
-	// still be refused: equivalent votes would otherwise differ byte for byte.
+	// The high-S form of the signature is refused.
 	highS := bytes.Clone(sig)
 	s := new(big.Int).SetBytes(highS[32:64])
 	new(big.Int).Sub(crypto.S256().Params().N, s).FillBytes(highS[32:64])
@@ -238,8 +220,7 @@ func TestVerifySignatureRejectsTheWrongKeyMessageOrForm(t *testing.T) {
 	err = wallets.VerifySignature(msg, highS, published, wallets.BTCSignAlgo)
 	assert.ErrorContains(t, err, "non-canonical", "verified a high-S signature")
 
-	// Only a published key will do: not a bare point, not a key at another
-	// level of the tree, and not the raw serialization of the right key.
+	// Only a published key in Base58Check is accepted.
 	leaf, err := w.BTCPubKey(0, 0, 0)
 	require.NoError(t, err)
 	assert.ErrorContains(t, wallets.VerifySignature(msg, sig, leaf, wallets.BTCSignAlgo), "Base58Check", "verified under a bare point")
@@ -250,10 +231,6 @@ func TestVerifySignatureRejectsTheWrongKeyMessageOrForm(t *testing.T) {
 	assert.ErrorContains(t, err, "not published at m/87'/1'")
 }
 
-// A backup names the wallet's public key, and only the form the wallet's
-// algorithm publishes is accepted: 64 bytes on the curve for the ECDSA
-// algorithms, the Base58Check extended key at m/87'/coin' for Bitcoin, with the
-// version bytes of its coin.
 func TestCheckPublicKeyFollowsTheAlgorithm(t *testing.T) {
 	ecdsaKey, err := crypto.GenerateKey()
 	require.NoError(t, err)
@@ -275,8 +252,7 @@ func TestCheckPublicKeyFollowsTheAlgorithm(t *testing.T) {
 	}
 	assert.Error(t, wallets.CheckPublicKey(point, wallets.BTCSignAlgo), "a bare point was accepted as a bitcoin key")
 
-	// The coin's version bytes, and no other: a mainnet key re-serialized as a
-	// tpub is still a mainnet key.
+	// The version bytes must match the coin.
 	mainnet := parsed(t, publishedKeyOf(t, btcWalletOfType(t, wallets.BTCType)))
 	asTpub, err := mainnet.CloneWithVersion(chaincfg.TestNet3Params.HDPublicKeyID[:])
 	require.NoError(t, err)
@@ -314,8 +290,6 @@ func TestDerivationIsDeterministicAndPathSensitive(t *testing.T) {
 	assert.NotEqual(t, a, mainnet, "the two key types derived the same leaf")
 }
 
-// The coordinates arrive inside an envelope, so they are untrusted. Steering
-// derivation into the hardened range would silently change what the path means.
 func TestDerivationRejectsOutOfRangeCoordinates(t *testing.T) {
 	w := btcWallet(t)
 
@@ -344,16 +318,12 @@ func TestSignBTCInputProducesAVerifiableSignature(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, verifyDER(sig, sighash, pub), "signature does not verify under the derived key")
 
-	// A signature from one path must not verify under another.
 	otherPub, err := w.BTCPubKey(0, 0, 1)
 	require.NoError(t, err)
 	assert.Error(t, verifyDER(sig, sighash, otherPub), "signature verified under the key of another address")
 }
 
-// The nonce is RFC 6979's, so a retried batch signs exactly as before: the
-// machine signs with libsecp256k1, and each signature must be byte for byte
-// what btcec's own RFC 6979 signer produces for the same key and sighash —
-// strict DER, low S, verifying under the leaf key.
+// Input signatures match btcec's RFC 6979 signatures byte for byte.
 func TestSignBTCInputIsDeterministicRFC6979(t *testing.T) {
 	w := btcWallet(t)
 	params, err := wallets.BTCKeyParams(w.KeyType)
@@ -386,7 +356,6 @@ func TestSignBTCInputIsDeterministicRFC6979(t *testing.T) {
 	}
 }
 
-// A sighash is already a double SHA-256; anything else is a caller error.
 func TestSignBTCInputRejectsAMalformedSighash(t *testing.T) {
 	w := btcWallet(t)
 	_, err := w.SignBTCInput(0, 0, 0, []byte{0x01})
@@ -422,7 +391,7 @@ func verifyDER(sig, msg, pubKey []byte) error {
 	return nil
 }
 
-// publishedKeyOf is the key the machine publishes, or a failed test.
+// publishedKeyOf returns the wallet's published key.
 func publishedKeyOf(t *testing.T, w *wallets.Wallet) []byte {
 	t.Helper()
 	p, err := w.KeyExistenceProof(common.Address{})
@@ -431,8 +400,7 @@ func publishedKeyOf(t *testing.T, w *wallets.Wallet) []byte {
 	return p.PublicKey
 }
 
-// parsed reads a published key with btcd's own parser, independently of the
-// machine's.
+// parsed parses a published key with btcd's parser.
 func parsed(t *testing.T, b []byte) *hdkeychain.ExtendedKey {
 	t.Helper()
 	k, err := hdkeychain.NewKeyFromString(string(b))
@@ -440,5 +408,5 @@ func parsed(t *testing.T, b []byte) *hdkeychain.ExtendedKey {
 	return k
 }
 
-// common0 is the zero TEE id; KeyExistenceProof only echoes it back.
+// common0 is the zero TEE ID.
 func common0() common.Address { return common.Address{} }

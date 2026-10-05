@@ -1,28 +1,11 @@
 package wallets
 
-// Bitcoin key material, which differs from every other algorithm this node
-// holds in one structural way: it is HIERARCHICAL.
-//
-// An XRP or EVM wallet stores a single 32-byte scalar and signs with it
-// directly. A Bitcoin wallet signs each transaction input with a DIFFERENT key,
-// chosen by coordinates the signing envelope carries — so what is stored is a
-// BIP-32 seed, and the signing key is derived on demand.
-//
-// The published key is the extended public key at m/87'/coin', BIP-87's
-// wallet level. The coin is HARDENED and the key type names it: BTC is coin 0'
-// (mainnet), testBTC coin 1' (every test network). Every level below it is a
-// non-hardened step that anyone holding the published key can take:
-//
-//	m / 87' / coin' / account / chain / index
-//
-// So the n published keys are enough for the other key holders, the verifier
-// and the proposer to derive every address of the wallet, and the hardened coin
-// bounds a leaked key to one network: a child private key and the published key
-// recover the coin level's private key, and nothing above it.
-//
-// A bare point could not derive anything, so the chain code travels with the
-// key: what is published is the key's BIP-32 serialization in Base58Check, the
-// form both wallet registries hold and every attestation repeats.
+// A Bitcoin wallet stores a BIP-32 seed and signs each input with the key at
+// m/87'/coin'/account/chain/index. The published key is the Base58Check
+// extended public key at m/87'/coin', where the key type selects the coin. The
+// levels below it are non-hardened, so the signers' published keys are enough
+// to derive every address. The hardened coin level confines a leaked key to
+// one network.
 
 import (
 	"bytes"
@@ -39,37 +22,23 @@ import (
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 )
 
-// BTCSignAlgo is Bitcoin's signing algorithm: ECDSA over secp256k1 where the
-// message is a BIP-143 sighash, which is itself a double SHA-256.
-//
-// The string must match what the contracts register, because a project is
-// created with it and confirmKey compares the TEE's stamped value against the
-// project's — a mismatch reverts SigningAlgoNotSupported at creation or
-// InvalidSigningAlgo at confirmation. The registered name is "sha256d-…", set
-// in chain-config for scdev/songbird/flare and by the simulation deploy.
+// BTCSignAlgo is ECDSA over secp256k1 on a double-SHA-256 digest. It must match
+// the name registered in the contracts.
 var BTCSignAlgo = utils.ToHash("sha256d-secp256k1-ecdsa")
 
-// BTCType is the key type of a Bitcoin MAINNET wallet: its key is published at
-// m/87'/0' as an xpub.
+// BTCType is the key type of a Bitcoin mainnet wallet, published at m/87'/0'
+// as an xpub.
 var BTCType = utils.ToHash("BTC")
 
-// TestBTCType is the key type of a wallet on any Bitcoin TEST network —
-// testnet, signet, regtest. They share coin 1' and the tpub version, so one key
-// type serves them all; which one a deployment runs is the chain's
-// ISourceConfig.Network, and it matters only to address encoding, which the
-// machine never produces.
+// TestBTCType is the key type of a wallet on any Bitcoin test network,
+// published at m/87'/1' as a tpub.
 var TestBTCType = utils.ToHash("testBTC")
 
 // BTCKeyTypes are the key types a Bitcoin wallet can have.
 var BTCKeyTypes = []common.Hash{BTCType, TestBTCType}
 
-// BTCKeyParams returns the chain parameters a Bitcoin key of this type is
-// derived and published under. The key type names the coin — BTC is mainnet,
-// coin 0' and xpub; testBTC is every test network, coin 1' and tpub, for which
-// one parameter set speaks for all. The key type arrives in KEY_GENERATE from
-// the wallet's project and the machine signs it back in its key-existence
-// proof, so the machine needs no network of its own. Any other key type is
-// refused rather than derived under a guess.
+// BTCKeyParams returns the chain parameters for a Bitcoin key type: mainnet for
+// BTC and TestNet3 for testBTC. Other key types are rejected.
 func BTCKeyParams(keyType common.Hash) (*chaincfg.Params, error) {
 	switch keyType {
 	case BTCType:
@@ -81,13 +50,13 @@ func BTCKeyParams(keyType common.Hash) (*chaincfg.Params, error) {
 	}
 }
 
-// keyTypeName is a key type as the contracts spell it, without its padding.
+// keyTypeName returns the key type's name without its zero padding.
 func keyTypeName(keyType common.Hash) string {
 	return strings.TrimRight(string(keyType[:]), "\x00")
 }
 
-// btcCoinType is the SLIP-44 coin a key's parameters name: 0 for mainnet, 1
-// for every test network.
+// btcCoinType returns the SLIP-44 coin type for the parameters: 0 for mainnet,
+// 1 for test networks.
 func btcCoinType(params *chaincfg.Params) uint32 {
 	if params.Name == chaincfg.MainNetParams.Name {
 		return 0
@@ -95,8 +64,8 @@ func btcCoinType(params *chaincfg.Params) uint32 {
 	return 1
 }
 
-// btcParamsForVersion is the parameter set whose extended public keys carry
-// these version bytes: xpub is mainnet, tpub every test network.
+// btcParamsForVersion returns the parameters for extended public key version
+// bytes: mainnet for xpub, TestNet3 for tpub.
 func btcParamsForVersion(version []byte) (*chaincfg.Params, error) {
 	switch {
 	case bytes.Equal(version, chaincfg.MainNetParams.HDPublicKeyID[:]):
@@ -108,21 +77,13 @@ func btcParamsForVersion(version []byte) (*chaincfg.Params, error) {
 	}
 }
 
-// btcSeedLen is the entropy used for a new master key. 32 bytes sits between
-// BIP-32's 16-byte minimum and 64-byte maximum and matches the strength of the
-// secp256k1 keys it will derive.
+// btcSeedLen is the length of a new BIP-32 seed in bytes.
 const btcSeedLen = 32
 
-// BTCPurpose is BIP-87's purpose index: multisig accounts. The published key
-// is m/87'/coin', and account, chain and index are non-hardened children below
-// it.
+// BTCPurpose is the BIP-87 purpose index.
 const BTCPurpose = 87
 
-// generateBTCMaster creates a new BIP-32 master key and returns its seed.
-//
-// The SEED is what gets stored, not the derived master: it is the smallest
-// representation that regenerates everything below it, and keeping the stored
-// form minimal keeps the sealed blob simple.
+// generateBTCMaster returns a new random BIP-32 seed.
 func generateBTCMaster() ([]byte, error) {
 	seed, err := hdkeychain.GenerateSeed(btcSeedLen)
 	if err != nil {
@@ -131,8 +92,7 @@ func generateBTCMaster() ([]byte, error) {
 	return seed, nil
 }
 
-// btcWalletKey derives m/87'/coin' from the stored seed: the level that is
-// published, and the one every address hangs beneath.
+// btcWalletKey derives the extended private key at m/87'/coin'.
 func btcWalletKey(seed []byte, params *chaincfg.Params) (*hdkeychain.ExtendedKey, error) {
 	master, err := hdkeychain.NewMaster(seed, params)
 	if err != nil {
@@ -149,12 +109,8 @@ func btcWalletKey(seed []byte, params *chaincfg.Params) (*hdkeychain.ExtendedKey
 	return coin, nil
 }
 
-// btcPublishedKey is the extended PUBLIC key at m/87'/coin' in Base58Check,
-// the material that goes on chain in KeyExistence.publicKey.
-//
-// It is neutered deliberately and not as a formality: this value is published,
-// and an extended PRIVATE key would hand every derived key to anyone reading
-// the chain.
+// btcPublishedKey returns the wallet's published key: the Base58Check extended
+// public key at m/87'/coin'.
 func btcPublishedKey(seed []byte, params *chaincfg.Params) (string, error) {
 	k, err := btcWalletKey(seed, params)
 	if err != nil {
@@ -167,14 +123,9 @@ func btcPublishedKey(seed []byte, params *chaincfg.Params) (string, error) {
 	return pub.String(), nil
 }
 
-// parsePublishedBTCKey reads a key in the form a machine publishes: an
-// extended public key in Base58Check at m/87'/coin', its version bytes those
-// of its coin (xpub under 0', tpub under 1').
-//
-// Published keys reach the machine from outside — in a backup being checked,
-// or a signature to verify — so each is held to that form. A key that fails is
-// not a wallet key, and using it would only check signatures against the wrong
-// key.
+// parsePublishedBTCKey parses a published key: a Base58Check extended public
+// key at m/87'/coin' whose version bytes match the coin (xpub for 0', tpub for
+// 1').
 func parsePublishedBTCKey(b []byte) (*hdkeychain.ExtendedKey, error) {
 	k, err := hdkeychain.NewKeyFromString(string(b))
 	if err != nil {
@@ -194,13 +145,8 @@ func parsePublishedBTCKey(b []byte) (*hdkeychain.ExtendedKey, error) {
 	return k, nil
 }
 
-// BTCDeriveKey returns the private key for one address: account, chain
-// (0 external / 1 internal), then index, all non-hardened below m/87'/coin'.
-//
-// The coordinates come from the envelope, so they are untrusted input; the
-// bounds below keep a malformed envelope from steering derivation into the
-// hardened range, where the meaning of the path silently changes and the key
-// no longer matches what the published key derives.
+// BTCDeriveKey derives the private key at m/87'/coin'/account/chain/index. The
+// coordinates must be in the non-hardened range.
 func BTCDeriveKey(seed []byte, params *chaincfg.Params, account uint32, chain uint8, index uint32) (*hdkeychain.ExtendedKey, error) {
 	if account >= hdkeychain.HardenedKeyStart {
 		return nil, fmt.Errorf("account index %d is in the hardened range", account)
@@ -230,8 +176,7 @@ func BTCDeriveKey(seed []byte, params *chaincfg.Params, account uint32, chain ui
 	return k, nil
 }
 
-// btcParams is the chain parameters this wallet's key lives under, which its
-// key type names.
+// btcParams returns the chain parameters for the wallet's key type.
 func (w *Wallet) btcParams() (*chaincfg.Params, error) {
 	if w.SigningAlgo != BTCSignAlgo {
 		return nil, errors.New("wallet is not a bitcoin wallet")
@@ -239,10 +184,9 @@ func (w *Wallet) btcParams() (*chaincfg.Params, error) {
 	return BTCKeyParams(w.KeyType)
 }
 
-// btcWalletPrivateKey is the private key at m/87'/coin', the key whose public
-// half is published. It signs the wallet's own protocol messages, such as its
-// backups, and nothing on Bitcoin: every transaction input is signed by a key
-// below it, so none of its signatures can be taken for a Bitcoin signature.
+// btcWalletPrivateKey returns the private key at m/87'/coin'. It signs the
+// wallet's protocol messages, such as backups. Bitcoin inputs are signed by
+// keys below it.
 func btcWalletPrivateKey(seed []byte, params *chaincfg.Params) (*ecdsa.PrivateKey, error) {
 	k, err := btcWalletKey(seed, params)
 	if err != nil {
@@ -258,12 +202,7 @@ func btcWalletPrivateKey(seed []byte, params *chaincfg.Params) (*ecdsa.PrivateKe
 // IsBTC reports whether the algorithm is the Bitcoin one.
 func IsBTC(signingAlgo common.Hash) bool { return signingAlgo == BTCSignAlgo }
 
-// ErrBTCDirectBackupUnsupported is returned when a direct backup is asked to
-// handle Bitcoin key material.
-//
-// A direct backup is restored as a secp256k1 scalar whose point must match the
-// backup's public key. A Bitcoin key is a BIP-32 seed published as an extended
-// key, so that restore could never succeed, and this fails CLOSED at the source
-// rather than producing a backup nothing can restore. Bitcoin keys are backed
-// up through shares.
+// ErrBTCDirectBackupUnsupported is returned for a direct backup of a Bitcoin
+// key. Direct restore expects a secp256k1 scalar; Bitcoin keys are backed up
+// through shares.
 var ErrBTCDirectBackupUnsupported = errors.New("direct backup is not supported for bitcoin keys")

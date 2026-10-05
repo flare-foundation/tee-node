@@ -86,8 +86,7 @@ func TestBackupAndRecover(t *testing.T) {
 		{"VRF", wallets.EVMType, wallets.VRFAlgo, nil},
 		{"BTC", wallets.BTCType, wallets.BTCSignAlgo, btcSeed},
 		{"testBTC", wallets.TestBTCType, wallets.BTCSignAlgo, btcSeed},
-		// A seed above the secp256k1 group order, which only a field larger
-		// than 2^256 can share without reducing it to a different seed.
+		// A seed above the secp256k1 group order.
 		{"BTC, seed above the group order", wallets.BTCType, wallets.BTCSignAlgo, bytes.Repeat([]byte{0xff}, 32)},
 	}
 

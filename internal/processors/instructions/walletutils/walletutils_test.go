@@ -967,9 +967,7 @@ func TestKeyDataProviderRestore(t *testing.T) {
 	require.Equal(t, status, endStatus)
 }
 
-// A bitcoin wallet restores from provider and admin shares like any other,
-// and comes back as the same seed byte for byte: a seed that differed by even a
-// leading zero would derive a different wallet.
+// A bitcoin wallet restores from shares to the same seed.
 func TestKeyDataProviderRestoreBitcoinWallet(t *testing.T) {
 	setup := setupKeyDataProviderRestoreTestFor(t, wallets.BTCType, wallets.BTCSignAlgo)
 
@@ -991,7 +989,7 @@ func TestKeyDataProviderRestoreBitcoinWallet(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, setup.storedWallet.PrivateKey, restored.PrivateKey, "the restored seed differs from the backed-up one")
 
-	// And the restored wallet signs as the original did.
+	// The restored wallet signs as the original.
 	msg := []byte("after restore")
 	sig, err := restored.Sign(msg)
 	require.NoError(t, err)
@@ -1136,8 +1134,7 @@ func TestKeyDataProviderRestorePublicKeyMismatch(t *testing.T) {
 	variableMessages, signers := setup.buildVariableMessages(t, len(setup.voterPrivKeys), len(setup.adminPrivKeys))
 
 	// Now replace the public key in the backup metadata (after building
-	// messages) with another valid key, so the restore gets past the format
-	// check and reaches the checks that tie the shares to the backed-up key.
+	// messages) with another valid key, so the format check passes.
 	otherKey, err := crypto.GenerateKey()
 	require.NoError(t, err)
 	setup.walletBackup.PublicKey = types.PubKeyToBytes(&otherKey.PublicKey)

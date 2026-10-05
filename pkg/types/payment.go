@@ -25,12 +25,8 @@ func ParseXRPLPaymentInstruction(data *instruction.DataFixed) (payments.ITeePaym
 
 type XRPSignResponse []map[string]any
 
-// BTCSignResponse is what the machine returns for a signed bitcoin batch: one
-// signature per input, per key it holds.
-//
-// It is not a signed transaction, because a machine cannot produce one — the
-// witness needs k machines and no machine has the others' signatures. The
-// facilitator assembles.
+// BTCSignResponse holds a machine's signatures for a bitcoin batch, one per
+// input for each of its keys. The facilitator assembles the witnesses.
 type BTCSignResponse struct {
 	Txid       common.Hash            `json:"txid"`
 	Signatures []BTCSignatureResponse `json:"signatures"`

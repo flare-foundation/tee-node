@@ -107,14 +107,14 @@ func verifyVRF(msg, signature, publicKey []byte) error {
 	return vrf.VerifyRandomness(&proof, pk, msg)
 }
 
-// signSHA256dSecp256k1ECDSA signs the double SHA-256 of msg, in the same
-// recoverable [R || S || V] form as the other algorithms.
+// signSHA256dSecp256k1ECDSA signs the double SHA-256 of msg as a recoverable
+// [R || S || V] signature.
 func signSHA256dSecp256k1ECDSA(privateKey *ecdsa.PrivateKey, msg []byte) ([]byte, error) {
 	return crypto.Sign(chainhash.DoubleHashB(msg), privateKey)
 }
 
-// verifySHA256dSecp256k1ECDSA checks a signature over the double SHA-256 of msg
-// against the key a published Bitcoin extended key holds.
+// verifySHA256dSecp256k1ECDSA verifies a signature over the double SHA-256 of
+// msg against a published Bitcoin key.
 func verifySHA256dSecp256k1ECDSA(msg, signature, publicKey []byte) error {
 	k, err := parsePublishedBTCKey(publicKey)
 	if err != nil {

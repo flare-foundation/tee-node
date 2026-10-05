@@ -445,8 +445,7 @@ func (p *Processor) KeyDirectBackup(
 		}
 		// secp256k1 is required by both BackupID.PublicKey derivation
 		// and the destination's ECIES decryption.
-		// A bitcoin key is a BIP-32 seed; encrypting it here would produce a
-		// backup the restore path cannot turn back into a working wallet.
+		// Bitcoin keys are backed up through shares only.
 		if wallets.IsBTC(w.SigningAlgo) {
 			return nil, nil, wallets.ErrBTCDirectBackupUnsupported
 		}

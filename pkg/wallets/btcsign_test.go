@@ -28,9 +28,7 @@ const (
 	inputValue  = int64(500_000_000)
 )
 
-// fleet builds n testBTC wallets, as n independent machines generate them,
-// and returns them with the keys they published, in the raw form an envelope
-// carries.
+// fleet returns n testBTC wallets and their published keys in raw form.
 func fleet(t *testing.T, n int) ([]*wallets.Wallet, [][]byte) {
 	t.Helper()
 	return fleetOfType(t, n, wallets.TestBTCType)
@@ -47,8 +45,7 @@ func fleetOfType(t *testing.T, n int, keyType common.Hash) ([]*wallets.Wallet, [
 	return ws, keys
 }
 
-// rawKeyOf is a machine's published key in the raw 78-byte serialization an
-// envelope carries.
+// rawKeyOf returns the wallet's published key in its raw 78-byte form.
 func rawKeyOf(t *testing.T, w *wallets.Wallet) []byte {
 	t.Helper()
 	raw, err := csp.DecodeXpub(string(publishedKeyOf(t, w)))
@@ -56,7 +53,7 @@ func rawKeyOf(t *testing.T, w *wallets.Wallet) []byte {
 	return raw
 }
 
-// keyParamsOf is the parameter set a set of envelope keys is derived under.
+// keyParamsOf returns the chain parameters of a set of envelope keys.
 func keyParamsOf(t *testing.T, keys [][]byte) *chaincfg.Params {
 	t.Helper()
 	env := csp.Envelope{ParentXpubs: keys}
@@ -65,8 +62,7 @@ func keyParamsOf(t *testing.T, keys [][]byte) *chaincfg.Params {
 	return params
 }
 
-// witnessScriptFor derives the k-of-n script of one address the way the
-// verifier and the proposer do: publicly, from the published keys alone.
+// witnessScriptFor derives an address's witness script from the published keys.
 func witnessScriptFor(t *testing.T, xpubs [][]byte, threshold uint32, account uint32, chain uint8, index uint32) []byte {
 	t.Helper()
 	params := keyParamsOf(t, xpubs)
@@ -78,7 +74,7 @@ func witnessScriptFor(t *testing.T, xpubs [][]byte, threshold uint32, account ui
 	return script
 }
 
-// spec is what one test proposal varies.
+// spec describes a test proposal.
 type spec struct {
 	signers   [][]byte
 	threshold uint32
@@ -91,13 +87,11 @@ func twoOfThree(signers [][]byte) spec {
 	return spec{signers: signers, threshold: 2}
 }
 
-// testBTCSource is the source a test network's proposals name. The machine
-// takes the coin from the keys, not from the source.
+// testBTCSource is the source ID of test network proposals.
 var testBTCSource = utils.ToHash("testBTC")
 
-// proposal builds a transaction spending one input at the address the spec
-// names, plus its envelope, the package the machine is handed, and the
-// instruction that decided on it.
+// proposal returns a one-input proposal for spec: its envelope, package,
+// instruction and witness script.
 func proposal(t *testing.T, s spec) (csp.Envelope, []byte, csp.Instruction, []byte) {
 	t.Helper()
 	witnessScript := witnessScriptFor(t, s.signers, s.threshold, s.account, s.chain, s.index)
@@ -126,7 +120,7 @@ func proposal(t *testing.T, s spec) (csp.Envelope, []byte, csp.Instruction, []by
 	return env, pkg, instructionFor(env, pkg), witnessScript
 }
 
-// instructionFor is the chain's record of a decided package.
+// instructionFor returns the finalized instruction for a package.
 func instructionFor(env csp.Envelope, pkg []byte) csp.Instruction {
 	return csp.Instruction{
 		WalletID: env.WalletID, SourceID: env.SourceID, AccountIndex: env.AccountIndex,
@@ -135,16 +129,14 @@ func instructionFor(env csp.Envelope, pkg []byte) csp.Instruction {
 	}
 }
 
-// proposerKey signs the packages these tests store; fixed so the address it
-// recovers to is stable, which is what the envelope has to name.
+// proposerKey signs the test packages.
 var proposerKey, _ = crypto.HexToECDSA("4c0883a69102937d6231471b5dbb6204fe512961708279e94e4c1a0f4f0f8f8f")
 
 func proposerAddress() common.Address {
 	return crypto.PubkeyToAddress(proposerKey.PublicKey)
 }
 
-// packOf builds what the DAL stores and the machine binds: envelope ‖ proposer
-// signature over the envelope's hash.
+// packOf returns the envelope followed by the proposer's signature.
 func packOf(t *testing.T, e csp.Envelope) []byte {
 	t.Helper()
 	raw, err := e.Encode()
@@ -156,10 +148,8 @@ func packOf(t *testing.T, e csp.Envelope) []byte {
 	return append(raw, sig...)
 }
 
-// tamperedPackage is a package whose envelope bytes were edited AFTER encoding,
-// so that it holds what Encode would refuse to produce. The chain is taken to
-// have decided on exactly these bytes, so only the machine's own decoding
-// stands between them and a signature.
+// tamperedPackage returns a signed package whose envelope bytes were edited
+// after encoding, so it holds an envelope Encode would refuse.
 func tamperedPackage(t *testing.T, env csp.Envelope, edit func(encoded []byte)) ([]byte, csp.Instruction) {
 	t.Helper()
 	raw, err := env.Encode()
@@ -169,7 +159,7 @@ func tamperedPackage(t *testing.T, env csp.Envelope, edit func(encoded []byte)) 
 	return pkg, instructionFor(env, pkg)
 }
 
-// keyAt locates a raw key inside an encoded envelope.
+// keyAt returns the offset of a raw key in an encoded envelope.
 func keyAt(t *testing.T, encoded, key []byte) int {
 	t.Helper()
 	at := bytes.Index(encoded, key)
@@ -177,14 +167,11 @@ func keyAt(t *testing.T, encoded, key []byte) int {
 	return at
 }
 
-// requireTwoMachinesSatisfyTheScript has every machine sign independently,
-// assembles a witness from two of the signatures, and runs it through
-// Bitcoin's own script engine.
+// requireTwoMachinesSatisfyTheScript signs with every machine, assembles a
+// witness from two signatures and runs it through the script engine.
 func requireTwoMachinesSatisfyTheScript(t *testing.T, ws []*wallets.Wallet, env csp.Envelope, pkg []byte, instr csp.Instruction, witnessScript []byte) {
 	t.Helper()
-	// CHECKMULTISIG requires signatures in the same relative order as the
-	// pubkeys in the script, and BIP-67 sorted those by serialized pubkey — an
-	// order unrelated to machine identity. Assemble by script position.
+	// CHECKMULTISIG needs signatures in script key order.
 	pubOrder := pubkeyOrder(t, witnessScript)
 	contributions := make([]contribution, 0, len(ws))
 	for i, w := range ws {
@@ -214,9 +201,6 @@ func requireTwoMachinesSatisfyTheScript(t *testing.T, ws []*wallets.Wallet, env 
 	require.NoError(t, vm.Execute(), "the assembled 2-of-3 witness did not verify")
 }
 
-// The property that matters: k independent machines sign, the facilitator
-// assembles, and Bitcoin's own script engine accepts the result — for a wallet
-// of either key type.
 func TestTwoOfThreeWitnessVerifiesUnderTheScriptEngine(t *testing.T) {
 	for _, kt := range []common.Hash{wallets.BTCType, wallets.TestBTCType} {
 		ws, xpubs := fleetOfType(t, 3, kt)
@@ -225,9 +209,8 @@ func TestTwoOfThreeWitnessVerifiesUnderTheScriptEngine(t *testing.T) {
 	}
 }
 
-// The coin is the keys' own, and it must be the one this key's type names. A
-// testBTC machine handed a set of mainnet keys — even one containing its own
-// seed's mainnet key — refuses it for being under the other coin.
+// A set under another coin than the key type's is refused, even if it holds
+// this seed's key for that coin.
 func TestTheKeyTypeSelectsTheCoin(t *testing.T) {
 	ws, _ := fleetOfType(t, 3, wallets.BTCType)
 	mainnetKeys := make([][]byte, len(ws))
@@ -243,8 +226,6 @@ func TestTheKeyTypeSelectsTheCoin(t *testing.T) {
 	assert.NoError(t, err, "the BTC machine must sign its own coin's set")
 }
 
-// A Bitcoin wallet without a Bitcoin key type signs nothing, even a set that
-// holds its key.
 func TestSignRefusesAWalletWithoutABitcoinKeyType(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	_, pkg, instr, _ := proposal(t, twoOfThree(xpubs))
@@ -255,8 +236,7 @@ func TestSignRefusesAWalletWithoutABitcoinKeyType(t *testing.T) {
 	assert.ErrorContains(t, err, "is not a Bitcoin key type")
 }
 
-// checkAndSign signs a batch as the processor does at Threshold: checked
-// first, then signed.
+// checkAndSign checks and signs a batch, as the processor does at Threshold.
 func checkAndSign(w *wallets.Wallet, instr csp.Instruction, pkg []byte) ([]wallets.BTCInputSignature, error) {
 	b, err := w.CheckBTCBatch(instr, pkg, testChainID)
 	if err != nil {
@@ -265,7 +245,6 @@ func checkAndSign(w *wallets.Wallet, instr csp.Instruction, pkg []byte) ([]walle
 	return w.SignBTCBatch(context.Background(), b)
 }
 
-// Substituting the envelope must be refused before any key is touched.
 func TestSignRefusesAnUnboundEnvelope(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	env, _, instr, _ := proposal(t, twoOfThree(xpubs))
@@ -276,12 +255,10 @@ func TestSignRefusesAnUnboundEnvelope(t *testing.T) {
 	assert.ErrorContains(t, err, "does not match the finalized package hash")
 }
 
-// A machine signs only for a signing set it belongs to.
 func TestSignRefusesWhenThisMachineIsNotASigner(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	_, outsider := fleet(t, 1)
 
-	// The set replaces machine 0 with an outsider.
 	signers := append([][]byte{outsider[0]}, xpubs[1:]...)
 	_, pkg, instr, _ := proposal(t, twoOfThree(signers))
 
@@ -292,15 +269,13 @@ func TestSignRefusesWhenThisMachineIsNotASigner(t *testing.T) {
 	assert.NoError(t, err, "machine 1 is in the set and must sign")
 }
 
-// An envelope is version 2, which carries the signing set; a version-1
-// envelope has none, and is refused before any key is touched.
+// A version-1 envelope has no signing set and is refused.
 func TestSignRefusesAVersionOneEnvelope(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
 	pkg, instr := tamperedPackage(t, env, func(b []byte) {
-		// The tuple is dynamic, so word 0 is its offset and word 1 its first
-		// field, the version.
+		// Word 0 is the tuple offset; word 1 is the version.
 		require.Equal(t, byte(csp.EnvelopeVersion), b[63])
 		b[63] = 1
 	})
@@ -308,8 +283,6 @@ func TestSignRefusesAVersionOneEnvelope(t *testing.T) {
 	assert.ErrorContains(t, err, "envelope version 1, want 2")
 }
 
-// Every key in the set must be a wallet-level key, m/87'/coin'. A key at
-// another level would derive a script no input pays.
 func TestSignRefusesAKeyNotAtTheWalletLevel(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
@@ -321,8 +294,7 @@ func TestSignRefusesAKeyNotAtTheWalletLevel(t *testing.T) {
 	assert.ErrorContains(t, err, "at depth 3, want 2")
 }
 
-// Every key must hold a compressed public key. A serialized private key has the
-// same length but marks its key with 0x00, and is refused.
+// A serialized private key has the right length but is refused.
 func TestSignRefusesAKeyThatIsNotAPublicKey(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
@@ -334,9 +306,7 @@ func TestSignRefusesAKeyThatIsNotAPublicKey(t *testing.T) {
 	assert.ErrorContains(t, err, "does not carry a compressed public key")
 }
 
-// A set that repeats a signer up to sign — its key under another chain code,
-// or its negation, whose private key is n − d — is one holder filling two
-// slots, and is refused.
+// A signer repeated under another chain code, or as its negation, is refused.
 func TestSignRefusesASignerRepeatedUpToSign(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
@@ -355,8 +325,6 @@ func TestSignRefusesASignerRepeatedUpToSign(t *testing.T) {
 	}
 }
 
-// The keys must agree on one coin: a set mixing a mainnet key into a test
-// network's is refused, whoever is asked.
 func TestSignRefusesKeysThatDisagreeOnTheCoin(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	_, mainnet := fleetOfType(t, 1, wallets.BTCType)
@@ -370,8 +338,6 @@ func TestSignRefusesKeysThatDisagreeOnTheCoin(t *testing.T) {
 	assert.ErrorContains(t, err, "the keys disagree on the coin")
 }
 
-// The envelope's coordinates and the transaction's outpoints must describe the
-// same inputs, or the value being signed over belongs to a different input.
 func TestSignRefusesWhenOutpointsDisagree(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
@@ -382,13 +348,10 @@ func TestSignRefusesWhenOutpointsDisagree(t *testing.T) {
 	}}
 	mismatchedPkg := packOf(t, mismatched)
 
-	// Bound to its own instruction, so only the outpoint disagreement remains.
 	_, err := ws[0].CheckBTCBatch(instructionFor(mismatched, mismatchedPkg), mismatchedPkg, testChainID)
 	assert.ErrorContains(t, err, "describes a different outpoint")
 }
 
-// Different addresses use different keys, so the same fleet signing at other
-// coordinates must produce different signatures.
 func TestSignUsesThePerInputKey(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 
@@ -406,10 +369,6 @@ func TestSignUsesThePerInputKey(t *testing.T) {
 		"the same key was used for two different derivation paths")
 }
 
-// One published key serves every account, because the account level is a
-// NON-HARDENED child. So a proposal naming a different account must still be
-// signable, and must produce a different witness script — a machine that
-// ignored the account coordinate would sign for the wrong address.
 func TestASecondAccountDerivesItsOwnScript(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 
@@ -423,9 +382,7 @@ func TestASecondAccountDerivesItsOwnScript(t *testing.T) {
 	requireTwoMachinesSatisfyTheScript(t, ws, envA1, pkgA1, instrA1, scriptAcct1)
 }
 
-// An escrow input is spent through its HTLC's timeout branch, whose quorum is
-// the wallet's own k-of-n. The machine must rebuild that script from the
-// signing set, and sign for it with the key the script contains.
+// An escrow input is signed against the HTLC script.
 func TestSignAnEscrowInputCommitsToTheHTLC(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 
@@ -438,7 +395,7 @@ func TestSignAnEscrowInputCommitsToTheHTLC(t *testing.T) {
 		Index:           5,
 	}
 
-	// Input 0 is the anchor, which can never be an escrow output.
+	// Input 0 is the anchor and cannot be an escrow.
 	anchor, escrowOut := chainhash.Hash{0x77}, chainhash.Hash{0x88}
 	tx := wire.NewMsgTx(3)
 	tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&anchor, 0), nil, nil))
@@ -512,8 +469,7 @@ func pubkeyOrder(t *testing.T, script []byte) map[string]int {
 	return out
 }
 
-// contribution is one machine's signature together with the script position
-// its pubkey occupies.
+// contribution is a signature and its key's position in the script.
 type contribution struct {
 	pos int
 	sig []byte
@@ -527,8 +483,7 @@ func sortByPos(c []contribution) {
 	}
 }
 
-// cancelledAfter reports cancellation once it has been asked n times, so a
-// batch that checked only before it started would never see it.
+// cancelledAfter is a context whose Err reports cancellation after n calls.
 type cancelledAfter struct {
 	context.Context //nolint:containedctx // a test double that only overrides Err
 	n               int
@@ -542,8 +497,6 @@ func (c *cancelledAfter) Err() error {
 	return nil
 }
 
-// A batch is checked for cancellation input by input: once the instruction's
-// time is up, the work stops part way through rather than running on.
 func TestSignStopsPartWayThroughWhenCancelled(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
@@ -572,8 +525,6 @@ func TestSignStopsPartWayThroughWhenCancelled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-// An address index in the hardened range cannot be derived from the published
-// keys, so a batch naming one is refused up front rather than part way through.
 func TestSignRefusesAHardenedAddressIndex(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
