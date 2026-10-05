@@ -63,7 +63,8 @@ func serializeUnnormalized(t *testing.T, sig *btcecdsa.Signature) []byte {
 		return b
 	}
 	rc, sc := canon(rb[:]), canon(sb[:])
-	out := []byte{0x30, byte(4 + len(rc) + len(sc)), 0x02, byte(len(rc))}
+	out := make([]byte, 0, 6+len(rc)+len(sc))
+	out = append(out, 0x30, byte(4+len(rc)+len(sc)), 0x02, byte(len(rc)))
 	out = append(out, rc...)
 	out = append(out, 0x02, byte(len(sc)))
 	return append(out, sc...)
