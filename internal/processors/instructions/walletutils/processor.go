@@ -19,7 +19,6 @@ import (
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 	wallets "github.com/flare-foundation/fcc-node/pkg/wallets"
 	pkgbackup "github.com/flare-foundation/fcc-node/pkg/wallets/backup"
-	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 	cpolicy "github.com/flare-foundation/go-flare-common/pkg/policy"
 	"github.com/flare-foundation/go-flare-common/pkg/random"
 	csigning "github.com/flare-foundation/go-flare-common/pkg/signing"
@@ -443,12 +442,6 @@ func (p *Processor) KeyDirectBackup(
 		p.wStorage.RUnlock()
 		if err != nil {
 			return nil, nil, err
-		}
-		// secp256k1 is required by both BackupID.PublicKey derivation
-		// and the destination's ECIES decryption.
-		// Bitcoin keys are backed up through shares only.
-		if w.SigningAlgo == wallets.BTCSignAlgo {
-			return nil, nil, btc.ErrDirectBackupUnsupported
 		}
 		if !slices.Contains(wallets.Algos, w.SigningAlgo) {
 			return nil, nil, fmt.Errorf("unsupported signing algorithm: %s", w.SigningAlgo.Hex())

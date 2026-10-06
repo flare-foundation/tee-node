@@ -84,3 +84,42 @@ func TestWalletFromKeyDirectBackupPayloadClearsSettings(t *testing.T) {
 	require.Equal(t, common.Hash{}, w.SettingsVersion)
 	require.Empty(t, w.Settings)
 }
+
+// A bitcoin key is backed up under its published key and restores only from
+// its own seed, under its own key type.
+func TestKeyDirectBackupPayloadForABitcoinKey(t *testing.T) {
+	newBTCWallet := func() *wallets.Wallet {
+		seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
+		require.NoError(t, err)
+		return &wallets.Wallet{
+			WalletID:    common.HexToHash("0xabcdef"),
+			KeyID:       1,
+			PrivateKey:  seed,
+			KeyType:     wallets.TestBTCType,
+			SigningAlgo: wallets.BTCSignAlgo,
+			Status:      &wallets.WalletStatus{},
+		}
+	}
+	w := newBTCWallet()
+
+	payload, err := NewKeyDirectBackupPayload(w, common.HexToAddress("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), hexutil.Bytes{0x01}, 1, common.HexToHash("0xbeef"))
+	require.NoError(t, err)
+	published, err := w.PubKey()
+	require.NoError(t, err)
+	require.Equal(t, hexutil.Bytes(published), payload.BackupID.PublicKey)
+
+	restored, err := WalletFromKeyDirectBackupPayload(payload, w.PrivateKey)
+	require.NoError(t, err)
+	require.Equal(t, w.PrivateKey, restored.PrivateKey)
+	require.Equal(t, w.KeyType, restored.KeyType)
+	require.True(t, restored.Restored)
+
+	// Another seed -> should fail
+	_, err = WalletFromKeyDirectBackupPayload(payload, newBTCWallet().PrivateKey)
+	require.ErrorContains(t, err, "does not match BackupID.PublicKey")
+
+	// The same seed under the other key type -> should fail
+	payload.BackupID.KeyType = wallets.BTCType
+	_, err = WalletFromKeyDirectBackupPayload(payload, w.PrivateKey)
+	require.ErrorContains(t, err, "does not match BackupID.PublicKey")
+}

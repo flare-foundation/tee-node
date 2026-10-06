@@ -1694,52 +1694,72 @@ func (s *keyGenerateTestSetup) generateAndStoreKey(t *testing.T, signingAlgo, ke
 	return wallets.KeyIDPair{WalletID: s.walletID, KeyID: s.keyID}
 }
 
+// directBackupKeys are the key kinds the direct backup and restore happy
+// paths run with.
+var directBackupKeys = []struct {
+	name        string
+	signingAlgo common.Hash
+	keyType     common.Hash
+}{
+	{"EVM", wallets.EVMSignAlgo, wallets.EVMType},
+	{"BTC", wallets.BTCSignAlgo, wallets.TestBTCType},
+}
+
 func TestKeyDirectBackupHappyPath(t *testing.T) {
-	setup := setupKeyGenerateTest(t)
-	id := setup.generateAndStoreKey(t, wallets.EVMSignAlgo, wallets.EVMType)
+	for _, c := range directBackupKeys {
+		t.Run(c.name, func(t *testing.T) {
+			setup := setupKeyGenerateTest(t)
+			id := setup.generateAndStoreKey(t, c.signingAlgo, c.keyType)
 
-	destinationPriv, err := crypto.GenerateKey()
-	require.NoError(t, err)
-	destinationAddr := crypto.PubkeyToAddress(destinationPriv.PublicKey)
+			destinationPriv, err := crypto.GenerateKey()
+			require.NoError(t, err)
+			destinationAddr := crypto.PubkeyToAddress(destinationPriv.PublicKey)
 
-	installSingleMachinePath(t, setup.testNode, setup.testNode.TeeID(), []common.Address{destinationAddr}, 1)
+			installSingleMachinePath(t, setup.testNode, setup.testNode.TeeID(), []common.Address{destinationAddr}, 1)
 
-	inst := setup.buildKeyDirectBackupInstruction(t, &destinationPriv.PublicKey, 1)
-	envelopeBytes, status, err := setup.processor.KeyDirectBackup(context.Background(), types.Threshold, inst, nil, nil, nil)
-	require.NoError(t, err)
-	require.Nil(t, status)
-	require.NotEmpty(t, envelopeBytes)
+			inst := setup.buildKeyDirectBackupInstruction(t, &destinationPriv.PublicKey, 1)
+			envelopeBytes, status, err := setup.processor.KeyDirectBackup(context.Background(), types.Threshold, inst, nil, nil, nil)
+			require.NoError(t, err)
+			require.Nil(t, status)
+			require.NotEmpty(t, envelopeBytes)
 
-	// The envelope is plaintext, so parse it directly.
-	var envelope types.SignedKeyDirectBackup
-	require.NoError(t, json.Unmarshal(envelopeBytes, &envelope))
-	envelopeSignHash, err := csigning.NewPayload(csigning.TEEKeyDirectBackup, 31337, crypto.Keccak256Hash(envelope.Payload)).Hash()
-	require.NoError(t, err)
-	require.NoError(t, utils.VerifySignature(envelopeSignHash[:], envelope.TEESignature, setup.teeID))
+			// The envelope is plaintext, so parse it directly.
+			var envelope types.SignedKeyDirectBackup
+			require.NoError(t, json.Unmarshal(envelopeBytes, &envelope))
+			envelopeSignHash, err := csigning.NewPayload(csigning.TEEKeyDirectBackup, 31337, crypto.Keccak256Hash(envelope.Payload)).Hash()
+			require.NoError(t, err)
+			require.NoError(t, utils.VerifySignature(envelopeSignHash[:], envelope.TEESignature, setup.teeID))
 
-	var payload pkgbackup.KeyDirectBackupPayload
-	require.NoError(t, json.Unmarshal(envelope.Payload, &payload))
-	require.Equal(t, setup.teeID, payload.BackupID.TeeID)
-	require.Equal(t, id.WalletID, payload.BackupID.WalletID)
-	require.Equal(t, id.KeyID, payload.BackupID.KeyID)
-	require.Equal(t, wallets.EVMSignAlgo, payload.BackupID.SigningAlgo)
-	require.Equal(t, wallets.EVMType, payload.BackupID.KeyType)
-	require.NotEmpty(t, payload.BackupID.PublicKey)
-	require.NotEqual(t, common.Hash{}, payload.BackupID.RandomNonce)
-	require.NotEmpty(t, payload.EncryptedPrivateKey)
+			var payload pkgbackup.KeyDirectBackupPayload
+			require.NoError(t, json.Unmarshal(envelope.Payload, &payload))
+			require.Equal(t, setup.teeID, payload.BackupID.TeeID)
+			require.Equal(t, id.WalletID, payload.BackupID.WalletID)
+			require.Equal(t, id.KeyID, payload.BackupID.KeyID)
+			require.Equal(t, c.signingAlgo, payload.BackupID.SigningAlgo)
+			require.Equal(t, c.keyType, payload.BackupID.KeyType)
+			require.NotEmpty(t, payload.BackupID.PublicKey)
+			require.NotEqual(t, common.Hash{}, payload.BackupID.RandomNonce)
+			require.NotEmpty(t, payload.EncryptedPrivateKey)
 
-	// Only EncryptedPrivateKey is encrypted; decrypting it with the
-	// destination's ECIES key must yield the source wallet's private key.
-	destinationECIES, err := utils.ECDSAPrivKeyToECIES(destinationPriv)
-	require.NoError(t, err)
-	decryptedKey, err := destinationECIES.Decrypt(payload.EncryptedPrivateKey, nil, nil)
-	require.NoError(t, err)
+			// Only EncryptedPrivateKey is encrypted; decrypting it with the
+			// destination's ECIES key must yield the source wallet's private key.
+			destinationECIES, err := utils.ECDSAPrivKeyToECIES(destinationPriv)
+			require.NoError(t, err)
+			decryptedKey, err := destinationECIES.Decrypt(payload.EncryptedPrivateKey, nil, nil)
+			require.NoError(t, err)
 
-	setup.wStorage.RLock()
-	stored, err := setup.wStorage.Get(id)
-	setup.wStorage.RUnlock()
-	require.NoError(t, err)
-	require.Equal(t, stored.PrivateKey, decryptedKey)
+			setup.wStorage.RLock()
+			stored, err := setup.wStorage.Get(id)
+			setup.wStorage.RUnlock()
+			require.NoError(t, err)
+			require.Equal(t, stored.PrivateKey, decryptedKey)
+
+			// BackupID names the wallet's published key.
+			published, err := stored.PubKey()
+			require.NoError(t, err)
+			require.Equal(t, hexutil.Bytes(published), payload.BackupID.PublicKey)
+		})
+	}
 }
 
 func TestKeyDirectBackupSelfNotOnSourceList(t *testing.T) {
@@ -1898,8 +1918,8 @@ func TestKeyDirectBackupUnsupportedSigningAlgo(t *testing.T) {
 		[]common.Address{destinationAddr}, 1)
 
 	// Inject a wallet whose SigningAlgo is not in wallets.Algos so the
-	// handler's algorithm check (and the helper's secp256k1 invariant)
-	// fires. We bypass KeyGenerate to avoid its own algo validation.
+	// handler's algorithm check fires. We bypass KeyGenerate to avoid its
+	// own algo validation.
 	badAlgo := utils.ToHash("test-non-secp256k1-algo")
 	badWalletID := common.HexToHash("0xbad1")
 	badKeyID := uint64(7)
@@ -2010,14 +2030,21 @@ type directRestoreFixture struct {
 	id              wallets.KeyIDPair
 }
 
-// setupDirectRestoreFixture provisions a source TEE with a wallet, runs
+// setupDirectRestoreFixture provisions a source TEE with an EVM wallet, runs
 // KEY_DIRECT_BACKUP for a freshly-generated destination stub, and
 // returns the resulting fixture.
 func setupDirectRestoreFixture(t *testing.T) *directRestoreFixture {
 	t.Helper()
+	return setupDirectRestoreFixtureFor(t, wallets.EVMSignAlgo, wallets.EVMType)
+}
+
+// setupDirectRestoreFixtureFor is setupDirectRestoreFixture for a wallet of
+// the given signing algorithm and key type.
+func setupDirectRestoreFixtureFor(t *testing.T, signingAlgo, keyType common.Hash) *directRestoreFixture {
+	t.Helper()
 
 	sourceSetup := setupKeyGenerateTest(t)
-	sourceSetup.generateAndStoreKey(t, wallets.EVMSignAlgo, wallets.EVMType)
+	sourceSetup.generateAndStoreKey(t, signingAlgo, keyType)
 
 	destination := newStubWalletNode(t)
 
@@ -2134,36 +2161,43 @@ func (fx *directRestoreFixture) defaultRestoreOpts() restoreInstructionOpts {
 }
 
 func TestKeyDirectRestoreHappyPath(t *testing.T) {
-	fx := setupDirectRestoreFixture(t)
+	for _, c := range directBackupKeys {
+		t.Run(c.name, func(t *testing.T) {
+			fx := setupDirectRestoreFixtureFor(t, c.signingAlgo, c.keyType)
 
-	inst := buildKeyDirectRestoreInstruction(t, fx.defaultRestoreOpts())
+			inst := buildKeyDirectRestoreInstruction(t, fx.defaultRestoreOpts())
 
-	resp, status, err := fx.destProc.KeyDirectRestore(context.Background(), types.Threshold, inst, nil, nil, nil)
-	require.NoError(t, err)
-	require.Nil(t, status)
-	require.NotNil(t, resp)
+			resp, status, err := fx.destProc.KeyDirectRestore(context.Background(), types.Threshold, inst, nil, nil, nil)
+			require.NoError(t, err)
+			require.Nil(t, status)
+			require.NotNil(t, resp)
 
-	proof, err := wallets.ExtractKeyExistence(resp, fx.destination.addr, uint64(31337))
-	require.NoError(t, err)
-	require.Equal(t, [32]byte(fx.id.WalletID), proof.WalletId)
-	require.Equal(t, fx.id.KeyID, proof.KeyId)
-	require.True(t, proof.Restored)
+			proof, err := wallets.ExtractKeyExistence(resp, fx.destination.addr, uint64(31337))
+			require.NoError(t, err)
+			require.Equal(t, [32]byte(fx.id.WalletID), proof.WalletId)
+			require.Equal(t, fx.id.KeyID, proof.KeyId)
+			require.True(t, proof.Restored)
 
-	fx.destStorage.RLock()
-	stored, err := fx.destStorage.Get(fx.id)
-	fx.destStorage.RUnlock()
-	require.NoError(t, err)
-	require.True(t, stored.Restored)
+			fx.destStorage.RLock()
+			stored, err := fx.destStorage.Get(fx.id)
+			fx.destStorage.RUnlock()
+			require.NoError(t, err)
+			require.True(t, stored.Restored)
 
-	fx.sourceSetup.wStorage.RLock()
-	sourceWallet, err := fx.sourceSetup.wStorage.Get(fx.id)
-	fx.sourceSetup.wStorage.RUnlock()
-	require.NoError(t, err)
-	require.Equal(t, sourceWallet.PrivateKey, stored.PrivateKey)
+			fx.sourceSetup.wStorage.RLock()
+			sourceWallet, err := fx.sourceSetup.wStorage.Get(fx.id)
+			fx.sourceSetup.wStorage.RUnlock()
+			require.NoError(t, err)
+			require.Equal(t, sourceWallet.PrivateKey, stored.PrivateKey)
+			sourcePub, err := sourceWallet.PubKey()
+			require.NoError(t, err)
+			require.Equal(t, sourcePub, proof.PublicKey, "the restored key does not publish the source's key")
 
-	gotNonce, err := fx.destStorage.Nonce(fx.id)
-	require.NoError(t, err)
-	require.Equal(t, uint64(1), gotNonce)
+			gotNonce, err := fx.destStorage.Nonce(fx.id)
+			require.NoError(t, err)
+			require.Equal(t, uint64(1), gotNonce)
+		})
+	}
 }
 
 func TestKeyDirectRestoreSignatureMismatch(t *testing.T) {

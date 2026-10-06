@@ -29,11 +29,6 @@ const Purpose = 87
 // seedLen is the length of a new BIP-32 seed in bytes.
 const seedLen = 32
 
-// ErrDirectBackupUnsupported is returned for a direct backup of a Bitcoin key.
-// Direct restore expects a secp256k1 scalar; Bitcoin keys are backed up through
-// shares.
-var ErrDirectBackupUnsupported = errors.New("direct backup is not supported for bitcoin keys")
-
 // coinType returns the SLIP-44 coin type for the parameters: 0 for mainnet, 1
 // for test networks.
 func coinType(params *chaincfg.Params) uint32 {
