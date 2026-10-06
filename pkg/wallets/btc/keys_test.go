@@ -288,10 +288,7 @@ func TestSignInputIsDeterministicRFC6979(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, sig, again, "signing the same sighash twice gave two signatures")
 
-		leaf, err := btc.DeriveKey(m.seed, m.params, 0, 0, index)
-		require.NoError(t, err)
-		priv, err := leaf.ECPrivKey()
-		require.NoError(t, err)
+		priv := hdLeaf(t, m, 0, 0, index)
 		want := btcecdsa.Sign(priv, sighash).Serialize()
 		require.Equal(t, want, sig, "the signature is not btcec's RFC 6979 signature")
 
@@ -307,6 +304,25 @@ func TestSignInputRejectsAMalformedSighash(t *testing.T) {
 	m := testMachine(t)
 	_, err := btc.SignInput(m.seed, m.params, 0, 0, 0, []byte{0x01})
 	assert.Error(t, err, "a 1-byte sighash was accepted")
+}
+
+// hdLeaf derives the private key at m/87'/coin'/account/chain/index with
+// btcd's hdkeychain, as an independent reference.
+func hdLeaf(t *testing.T, m machine, account uint32, chain uint8, index uint32) *btcec.PrivateKey {
+	t.Helper()
+	k, err := hdkeychain.NewMaster(m.seed, m.params)
+	require.NoError(t, err)
+	coin := uint32(1)
+	if m.params.Name == chaincfg.MainNetParams.Name {
+		coin = 0
+	}
+	for _, i := range []uint32{hdkeychain.HardenedKeyStart + btc.Purpose, hdkeychain.HardenedKeyStart + coin, account, uint32(chain), index} {
+		k, err = k.Derive(i)
+		require.NoError(t, err)
+	}
+	priv, err := k.ECPrivKey()
+	require.NoError(t, err)
+	return priv
 }
 
 // verifyDER checks a DER-encoded ECDSA signature against a compressed pubkey.

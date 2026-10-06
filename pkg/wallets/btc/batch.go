@@ -161,13 +161,9 @@ func SignBatch(ctx context.Context, seed []byte, b *Batch) ([]InputSignature, er
 		if herr != nil {
 			return nil, fmt.Errorf("computing sighash for input %d: %w", i, herr)
 		}
-		sig, serr := SignInput(seed, b.params, b.env.AccountIndex, in.Chain, in.Index, sighash)
+		sig, pub, serr := signInput(seed, b.params, b.env.AccountIndex, in.Chain, in.Index, sighash)
 		if serr != nil {
 			return nil, fmt.Errorf("signing input %d: %w", i, serr)
-		}
-		pub, perr := InputPubKey(seed, b.params, b.env.AccountIndex, in.Chain, in.Index)
-		if perr != nil {
-			return nil, fmt.Errorf("public key for input %d: %w", i, perr)
 		}
 		out = append(out, InputSignature{Index: i, Signature: sig, PubKey: pub})
 	}

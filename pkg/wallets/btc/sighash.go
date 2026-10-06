@@ -15,12 +15,13 @@ import (
 // time, since btcec's signing leaks the nonce through timing. The nonce is
 // RFC 6979, so a retried batch signs identically. The signature is verified
 // with btcec before it is returned, since a faulty signature with a
-// deterministic nonce can leak the key.
-func signSighash(priv *btcec.PrivateKey, sighash []byte) ([]byte, error) {
+// deterministic nonce can leak the key. pub is the key's compressed public key.
+func signSighash(key *btcec.ModNScalar, pub, sighash []byte) ([]byte, error) {
 	if len(sighash) != 32 {
 		return nil, fmt.Errorf("sighash is %d bytes, want 32", len(sighash))
 	}
-	seckey := priv.Key.Bytes()
+	var seckey [32]byte
+	key.PutBytes(&seckey)
 	defer clear(seckey[:])
 
 	compact, err := secp256k1.Sign(sighash, seckey[:])
@@ -36,7 +37,11 @@ func signSighash(priv *btcec.PrivateKey, sighash []byte) ([]byte, error) {
 	}
 	der := btcecdsa.NewSignature(&r, &s).Serialize()
 
-	if err := verifySignature(priv.PubKey(), sighash, der); err != nil {
+	pk, err := btcec.ParsePubKey(pub)
+	if err != nil {
+		return nil, fmt.Errorf("parsing the signing key: %w", err)
+	}
+	if err := verifySignature(pk, sighash, der); err != nil {
 		return nil, fmt.Errorf("refusing to release a signature that does not verify: %w", err)
 	}
 	return der, nil

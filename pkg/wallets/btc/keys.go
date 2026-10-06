@@ -13,10 +13,12 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/crypto/secp256k1"
 
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 )
@@ -63,34 +65,36 @@ func GenerateSeed() ([]byte, error) {
 	return seed, nil
 }
 
-// walletKey derives the extended private key at m/87'/coin'.
-func walletKey(seed []byte, params *chaincfg.Params) (*hdkeychain.ExtendedKey, error) {
-	master, err := hdkeychain.NewMaster(seed, params)
-	if err != nil {
-		return nil, fmt.Errorf("deriving master key: %w", err)
-	}
-	purpose, err := master.Derive(hdkeychain.HardenedKeyStart + Purpose)
-	if err != nil {
-		return nil, fmt.Errorf("deriving purpose %d': %w", Purpose, err)
-	}
-	coin, err := purpose.Derive(hdkeychain.HardenedKeyStart + coinType(params))
-	if err != nil {
-		return nil, fmt.Errorf("deriving coin type %d': %w", coinType(params), err)
-	}
-	return coin, nil
-}
-
 // PublishedKey returns the wallet's published key: the Base58Check extended
 // public key at m/87'/coin'.
 func PublishedKey(seed []byte, params *chaincfg.Params) (string, error) {
-	k, err := walletKey(seed, params)
+	master, err := newMaster(seed)
+	if err != nil {
+		return "", fmt.Errorf("deriving master key: %w", err)
+	}
+	defer master.zero()
+	purpose, err := master.child(hdkeychain.HardenedKeyStart + Purpose)
+	if err != nil {
+		return "", fmt.Errorf("deriving purpose %d': %w", Purpose, err)
+	}
+	defer purpose.zero()
+	coinIndex := hdkeychain.HardenedKeyStart + coinType(params)
+	coin, err := purpose.child(coinIndex)
+	if err != nil {
+		return "", fmt.Errorf("deriving coin type %d': %w", coinType(params), err)
+	}
+	defer coin.zero()
+
+	purposePub, err := publicKey(&purpose.key)
 	if err != nil {
 		return "", err
 	}
-	pub, err := k.Neuter()
+	coinPub, err := publicKey(&coin.key)
 	if err != nil {
-		return "", fmt.Errorf("neutering wallet key: %w", err)
+		return "", err
 	}
+	parentFP := btcutil.Hash160(purposePub)[:4]
+	pub := hdkeychain.NewExtendedKey(params.HDPublicKeyID[:], coinPub, bytes.Clone(coin.chainCode[:]), parentFP, 2, coinIndex, false)
 	return pub.String(), nil
 }
 
@@ -122,66 +126,44 @@ func parsePublishedKey(b []byte) (*hdkeychain.ExtendedKey, error) {
 	return k, nil
 }
 
-// DeriveKey derives the private key at m/87'/coin'/account/chain/index. The
-// coordinates must be in the non-hardened range.
-func DeriveKey(seed []byte, params *chaincfg.Params, account uint32, chain uint8, index uint32) (*hdkeychain.ExtendedKey, error) {
-	if account >= hdkeychain.HardenedKeyStart {
-		return nil, fmt.Errorf("account index %d is in the hardened range", account)
-	}
-	if index >= hdkeychain.HardenedKeyStart {
-		return nil, fmt.Errorf("address index %d is in the hardened range", index)
-	}
-	if chain > 1 {
-		return nil, fmt.Errorf("chain %d is not 0 (external) or 1 (internal)", chain)
-	}
-	k, err := walletKey(seed, params)
-	if err != nil {
-		return nil, err
-	}
-	for _, step := range []struct {
-		name  string
-		index uint32
-	}{
-		{"account", account},
-		{"chain", uint32(chain)},
-		{"index", index},
-	} {
-		if k, err = k.Derive(step.index); err != nil {
-			return nil, fmt.Errorf("deriving %s %d: %w", step.name, step.index, err)
-		}
-	}
-	return k, nil
-}
-
 // SignInput signs a BIP-143 sighash, without further hashing, with the key at
 // the given coordinates below m/87'/coin'.
 func SignInput(seed []byte, params *chaincfg.Params, account uint32, chain uint8, index uint32, sighash []byte) ([]byte, error) {
+	sig, _, err := signInput(seed, params, account, chain, index, sighash)
+	return sig, err
+}
+
+// signInput signs a BIP-143 sighash like SignInput and also returns the
+// compressed public key of the signing key.
+func signInput(seed []byte, params *chaincfg.Params, account uint32, chain uint8, index uint32, sighash []byte) ([]byte, []byte, error) {
 	if len(sighash) != 32 {
-		return nil, fmt.Errorf("sighash is %d bytes, want 32", len(sighash))
+		return nil, nil, fmt.Errorf("sighash is %d bytes, want 32", len(sighash))
 	}
-	key, err := DeriveKey(seed, params, account, chain, index)
+	k, err := deriveKey(seed, params, account, chain, index)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	priv, err := key.ECPrivKey()
+	defer k.zero()
+	pub, err := publicKey(&k.key)
 	if err != nil {
-		return nil, fmt.Errorf("extracting private key: %w", err)
+		return nil, nil, err
 	}
-	return signSighash(priv, sighash)
+	sig, err := signSighash(&k.key, pub, sighash)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sig, pub, nil
 }
 
 // InputPubKey returns the compressed public key at the given coordinates below
 // m/87'/coin'.
 func InputPubKey(seed []byte, params *chaincfg.Params, account uint32, chain uint8, index uint32) ([]byte, error) {
-	key, err := DeriveKey(seed, params, account, chain, index)
+	k, err := deriveKey(seed, params, account, chain, index)
 	if err != nil {
 		return nil, err
 	}
-	pub, err := key.ECPubKey()
-	if err != nil {
-		return nil, fmt.Errorf("extracting public key: %w", err)
-	}
-	return pub.SerializeCompressed(), nil
+	defer k.zero()
+	return publicKey(&k.key)
 }
 
 // SignMessage signs the double SHA-256 of msg with the key at m/87'/coin', as
@@ -192,15 +174,11 @@ func SignMessage(seed []byte, params *chaincfg.Params, msg []byte) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	priv, err := k.ECPrivKey()
-	if err != nil {
-		return nil, fmt.Errorf("extracting private key: %w", err)
-	}
-	prv, err := crypto.ToECDSA(priv.Serialize())
-	if err != nil {
-		return nil, err
-	}
-	return crypto.Sign(chainhash.DoubleHashB(msg), prv)
+	defer k.zero()
+	var seckey [32]byte
+	k.key.PutBytes(&seckey)
+	defer clear(seckey[:])
+	return secp256k1.Sign(chainhash.DoubleHashB(msg), seckey[:])
 }
 
 // VerifyMessage verifies a SignMessage signature over msg against a published
