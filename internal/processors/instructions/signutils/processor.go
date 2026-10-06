@@ -16,6 +16,7 @@ import (
 	"github.com/flare-foundation/fcc-node/internal/wallets"
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	publicwallets "github.com/flare-foundation/fcc-node/pkg/wallets"
+	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/logger"
 	"github.com/flare-foundation/go-flare-common/pkg/policy"
@@ -238,9 +239,14 @@ func (p *Processor) SignBTCPayment(
 		return nil, nil, err
 	}
 
-	batches := make([]*publicwallets.BTCBatch, len(keys))
+	batches := make([]*btc.Batch, len(keys))
 	for i, w := range keys {
-		if batches[i], err = w.CheckBTCBatch(instr, dataFixed.AdditionalFixedMessage, chainID); err != nil {
+		params, err := publicwallets.BTCKeyParams(w.KeyType)
+		if err != nil {
+			return nil, nil, err
+		}
+		batches[i], err = btc.CheckBatch(w.PrivateKey, params, instr, dataFixed.AdditionalFixedMessage, chainID)
+		if err != nil {
 			return nil, nil, err
 		}
 	}
@@ -256,7 +262,7 @@ func (p *Processor) SignBTCPayment(
 	// All batches are bound to the same package, so they share a txid.
 	resp := types.BTCSignResponse{Txid: batches[0].Txid()}
 	for i, w := range keys {
-		sigs, serr := w.SignBTCBatch(ctx, batches[i])
+		sigs, serr := btc.SignBatch(ctx, w.PrivateKey, batches[i])
 		if serr != nil {
 			return nil, nil, serr
 		}

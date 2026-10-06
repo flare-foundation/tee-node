@@ -1,4 +1,4 @@
-package wallets
+package btc
 
 import (
 	"testing"
@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// verifyBTCSignature rejects faulty and non-standard signatures.
+// verifySignature rejects faulty and non-standard signatures.
 func TestASignatureThatDoesNotVerifyIsNotReleased(t *testing.T) {
 	priv, err := btcec.NewPrivateKey()
 	require.NoError(t, err)
@@ -18,9 +18,9 @@ func TestASignatureThatDoesNotVerifyIsNotReleased(t *testing.T) {
 	sighash := make([]byte, 32)
 	sighash[0] = 0x5a
 
-	der, err := signBTCSighash(priv, sighash)
+	der, err := signSighash(priv, sighash)
 	require.NoError(t, err)
-	require.NoError(t, verifyBTCSignature(priv.PubKey(), sighash, der))
+	require.NoError(t, verifySignature(priv.PubKey(), sighash, der))
 
 	// One flipped bit in R or S.
 	sig, err := btcecdsa.ParseDERSignature(der)
@@ -30,22 +30,22 @@ func TestASignatureThatDoesNotVerifyIsNotReleased(t *testing.T) {
 	flipped.SetInt(1)
 	s.Add(&flipped)
 	faultyS := btcecdsa.NewSignature(&r, &s).Serialize()
-	assert.ErrorContains(t, verifyBTCSignature(priv.PubKey(), sighash, faultyS), "does not verify")
+	assert.ErrorContains(t, verifySignature(priv.PubKey(), sighash, faultyS), "does not verify")
 
 	// Under another key, or over another sighash.
-	assert.ErrorContains(t, verifyBTCSignature(other.PubKey(), sighash, der), "does not verify")
+	assert.ErrorContains(t, verifySignature(other.PubKey(), sighash, der), "does not verify")
 	otherHash := append([]byte{}, sighash...)
 	otherHash[31] ^= 1
-	assert.ErrorContains(t, verifyBTCSignature(priv.PubKey(), otherHash, der), "does not verify")
+	assert.ErrorContains(t, verifySignature(priv.PubKey(), otherHash, der), "does not verify")
 
 	// Not strict DER: a trailing byte.
-	assert.ErrorContains(t, verifyBTCSignature(priv.PubKey(), sighash, append(append([]byte{}, der...), 0x00)), "not strict DER")
+	assert.ErrorContains(t, verifySignature(priv.PubKey(), sighash, append(append([]byte{}, der...), 0x00)), "not strict DER")
 
 	// High S is non-standard.
 	r, s = sig.R(), sig.S()
 	s.Negate()
 	highS := btcecdsa.NewSignature(&r, &s)
-	assert.ErrorContains(t, verifyBTCSignature(priv.PubKey(), sighash, serializeUnnormalized(t, highS)), "high S")
+	assert.ErrorContains(t, verifySignature(priv.PubKey(), sighash, serializeUnnormalized(t, highS)), "high S")
 }
 
 // serializeUnnormalized returns a signature's DER without low-S normalization.

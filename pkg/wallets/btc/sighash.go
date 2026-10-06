@@ -1,4 +1,4 @@
-package wallets
+package btc
 
 import (
 	"bytes"
@@ -10,13 +10,13 @@ import (
 	"github.com/ethereum/go-ethereum/crypto/secp256k1"
 )
 
-// signBTCSighash signs a 32-byte BIP-143 sighash and returns the DER signature
+// signSighash signs a 32-byte BIP-143 sighash and returns the DER signature
 // without the sighash type byte. It signs with libsecp256k1, which is constant
 // time, since btcec's signing leaks the nonce through timing. The nonce is
 // RFC 6979, so a retried batch signs identically. The signature is verified
 // with btcec before it is returned, since a faulty signature with a
 // deterministic nonce can leak the key.
-func signBTCSighash(priv *btcec.PrivateKey, sighash []byte) ([]byte, error) {
+func signSighash(priv *btcec.PrivateKey, sighash []byte) ([]byte, error) {
 	if len(sighash) != 32 {
 		return nil, fmt.Errorf("sighash is %d bytes, want 32", len(sighash))
 	}
@@ -36,15 +36,15 @@ func signBTCSighash(priv *btcec.PrivateKey, sighash []byte) ([]byte, error) {
 	}
 	der := btcecdsa.NewSignature(&r, &s).Serialize()
 
-	if err := verifyBTCSignature(priv.PubKey(), sighash, der); err != nil {
+	if err := verifySignature(priv.PubKey(), sighash, der); err != nil {
 		return nil, fmt.Errorf("refusing to release a signature that does not verify: %w", err)
 	}
 	return der, nil
 }
 
-// verifyBTCSignature checks a signature as a Bitcoin node would: strict DER
+// verifySignature checks a signature as a Bitcoin node would: strict DER
 // (BIP-66), low S and valid under the key.
-func verifyBTCSignature(pub *btcec.PublicKey, sighash, der []byte) error {
+func verifySignature(pub *btcec.PublicKey, sighash, der []byte) error {
 	sig, err := btcecdsa.ParseDERSignature(der)
 	if err != nil {
 		return fmt.Errorf("signature is not strict DER: %w", err)

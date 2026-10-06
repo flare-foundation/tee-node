@@ -1,4 +1,4 @@
-package wallets_test
+package btc_test
 
 import (
 	"bytes"
@@ -15,7 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
-	"github.com/flare-foundation/fcc-node/pkg/wallets"
+	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/address"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/htlc"
@@ -28,25 +28,25 @@ const (
 	inputValue  = int64(500_000_000)
 )
 
-// fleet returns n testBTC wallets and their published keys in raw form.
-func fleet(t *testing.T, n int) ([]*wallets.Wallet, [][]byte) {
+// fleet returns n testBTC machines and their published keys in raw form.
+func fleet(t *testing.T, n int) ([]machine, [][]byte) {
 	t.Helper()
-	return fleetOfType(t, n, wallets.TestBTCType)
+	return fleetOn(t, n, &chaincfg.TestNet3Params)
 }
 
-func fleetOfType(t *testing.T, n int, keyType common.Hash) ([]*wallets.Wallet, [][]byte) {
+func fleetOn(t *testing.T, n int, params *chaincfg.Params) ([]machine, [][]byte) {
 	t.Helper()
-	ws := make([]*wallets.Wallet, n)
+	ws := make([]machine, n)
 	keys := make([][]byte, n)
 	for i := range ws {
-		ws[i] = btcWalletOfType(t, keyType)
+		ws[i] = newMachine(t, params)
 		keys[i] = rawKeyOf(t, ws[i])
 	}
 	return ws, keys
 }
 
-// rawKeyOf returns the wallet's published key in its raw 78-byte form.
-func rawKeyOf(t *testing.T, w *wallets.Wallet) []byte {
+// rawKeyOf returns the machine's published key in its raw 78-byte form.
+func rawKeyOf(t *testing.T, w machine) []byte {
 	t.Helper()
 	raw, err := csp.DecodeXpub(string(publishedKeyOf(t, w)))
 	require.NoError(t, err)
@@ -169,7 +169,7 @@ func keyAt(t *testing.T, encoded, key []byte) int {
 
 // requireTwoMachinesSatisfyTheScript signs with every machine, assembles a
 // witness from two signatures and runs it through the script engine.
-func requireTwoMachinesSatisfyTheScript(t *testing.T, ws []*wallets.Wallet, env csp.Envelope, pkg []byte, instr csp.Instruction, witnessScript []byte) {
+func requireTwoMachinesSatisfyTheScript(t *testing.T, ws []machine, env csp.Envelope, pkg []byte, instr csp.Instruction, witnessScript []byte) {
 	t.Helper()
 	// CHECKMULTISIG needs signatures in script key order.
 	pubOrder := pubkeyOrder(t, witnessScript)
@@ -202,47 +202,37 @@ func requireTwoMachinesSatisfyTheScript(t *testing.T, ws []*wallets.Wallet, env 
 }
 
 func TestTwoOfThreeWitnessVerifiesUnderTheScriptEngine(t *testing.T) {
-	for _, kt := range []common.Hash{wallets.BTCType, wallets.TestBTCType} {
-		ws, xpubs := fleetOfType(t, 3, kt)
+	for _, params := range networks {
+		ws, xpubs := fleetOn(t, 3, params)
 		env, pkg, instr, witnessScript := proposal(t, twoOfThree(xpubs))
 		requireTwoMachinesSatisfyTheScript(t, ws, env, pkg, instr, witnessScript)
 	}
 }
 
-// A set under another coin than the key type's is refused, even if it holds
-// this seed's key for that coin.
-func TestTheKeyTypeSelectsTheCoin(t *testing.T) {
-	ws, _ := fleetOfType(t, 3, wallets.BTCType)
+// A set under another coin than the key's is refused, even if it holds this
+// seed's key for that coin.
+func TestSignRefusesKeysUnderAnotherCoin(t *testing.T) {
+	ws, _ := fleetOn(t, 3, &chaincfg.MainNetParams)
 	mainnetKeys := make([][]byte, len(ws))
 	for i, w := range ws {
 		mainnetKeys[i] = rawKeyOf(t, w)
 	}
 	_, pkg, instr, _ := proposal(t, twoOfThree(mainnetKeys))
 
-	_, err := checkAndSign(asKeyType(ws[0], wallets.TestBTCType), instr, pkg)
-	assert.ErrorContains(t, err, "the proposal's keys are under coin 0', but this is a testBTC key, coin 1'")
+	_, err := checkAndSign(onNetwork(ws[0], &chaincfg.TestNet3Params), instr, pkg)
+	assert.ErrorContains(t, err, "the proposal's keys are under coin 0', but this key is under coin 1'")
 
 	_, err = checkAndSign(ws[0], instr, pkg)
-	assert.NoError(t, err, "the BTC machine must sign its own coin's set")
-}
-
-func TestSignRefusesAWalletWithoutABitcoinKeyType(t *testing.T) {
-	ws, xpubs := fleet(t, 3)
-	_, pkg, instr, _ := proposal(t, twoOfThree(xpubs))
-
-	_, err := ws[0].CheckBTCBatch(instr, pkg, testChainID)
-	require.NoError(t, err)
-	_, err = asKeyType(ws[0], utils.ToHash("XRP")).CheckBTCBatch(instr, pkg, testChainID)
-	assert.ErrorContains(t, err, "is not a Bitcoin key type")
+	assert.NoError(t, err, "the mainnet machine must sign its own coin's set")
 }
 
 // checkAndSign checks and signs a batch, as the processor does at Threshold.
-func checkAndSign(w *wallets.Wallet, instr csp.Instruction, pkg []byte) ([]wallets.BTCInputSignature, error) {
-	b, err := w.CheckBTCBatch(instr, pkg, testChainID)
+func checkAndSign(w machine, instr csp.Instruction, pkg []byte) ([]btc.InputSignature, error) {
+	b, err := btc.CheckBatch(w.seed, w.params, instr, pkg, testChainID)
 	if err != nil {
 		return nil, err
 	}
-	return w.SignBTCBatch(context.Background(), b)
+	return btc.SignBatch(context.Background(), w.seed, b)
 }
 
 func TestSignRefusesAnUnboundEnvelope(t *testing.T) {
@@ -251,7 +241,7 @@ func TestSignRefusesAnUnboundEnvelope(t *testing.T) {
 
 	tampered := env
 	tampered.RawUnsignedTx = append(append([]byte{}, env.RawUnsignedTx...), 0x00)
-	_, err := ws[0].CheckBTCBatch(instr, packOf(t, tampered), testChainID)
+	_, err := btc.CheckBatch(ws[0].seed, ws[0].params, instr, packOf(t, tampered), testChainID)
 	assert.ErrorContains(t, err, "does not match the finalized package hash")
 }
 
@@ -262,7 +252,7 @@ func TestSignRefusesWhenThisMachineIsNotASigner(t *testing.T) {
 	signers := append([][]byte{outsider[0]}, xpubs[1:]...)
 	_, pkg, instr, _ := proposal(t, twoOfThree(signers))
 
-	_, err := ws[0].CheckBTCBatch(instr, pkg, testChainID)
+	_, err := btc.CheckBatch(ws[0].seed, ws[0].params, instr, pkg, testChainID)
 	assert.ErrorContains(t, err, "key is not among the envelope's 3 signing keys")
 
 	_, err = checkAndSign(ws[1], instr, pkg)
@@ -279,7 +269,7 @@ func TestSignRefusesAVersionOneEnvelope(t *testing.T) {
 		require.Equal(t, byte(csp.EnvelopeVersion), b[63])
 		b[63] = 1
 	})
-	_, err := ws[0].CheckBTCBatch(instr, pkg, testChainID)
+	_, err := btc.CheckBatch(ws[0].seed, ws[0].params, instr, pkg, testChainID)
 	assert.ErrorContains(t, err, "envelope version 1, want 2")
 }
 
@@ -290,7 +280,7 @@ func TestSignRefusesAKeyNotAtTheWalletLevel(t *testing.T) {
 	pkg, instr := tamperedPackage(t, env, func(b []byte) {
 		b[keyAt(t, b, xpubs[2])+4] = 3 // depth
 	})
-	_, err := ws[0].CheckBTCBatch(instr, pkg, testChainID)
+	_, err := btc.CheckBatch(ws[0].seed, ws[0].params, instr, pkg, testChainID)
 	assert.ErrorContains(t, err, "at depth 3, want 2")
 }
 
@@ -302,7 +292,7 @@ func TestSignRefusesAKeyThatIsNotAPublicKey(t *testing.T) {
 	pkg, instr := tamperedPackage(t, env, func(b []byte) {
 		b[keyAt(t, b, xpubs[2])+45] = 0x00
 	})
-	_, err := ws[0].CheckBTCBatch(instr, pkg, testChainID)
+	_, err := btc.CheckBatch(ws[0].seed, ws[0].params, instr, pkg, testChainID)
 	assert.ErrorContains(t, err, "does not carry a compressed public key")
 }
 
@@ -320,21 +310,21 @@ func TestSignRefusesASignerRepeatedUpToSign(t *testing.T) {
 			copy(b[at:at+csp.XpubLen], xpubs[0])
 			repeat(b[at : at+csp.XpubLen])
 		})
-		_, err := ws[1].CheckBTCBatch(instr, pkg, testChainID)
+		_, err := btc.CheckBatch(ws[1].seed, ws[1].params, instr, pkg, testChainID)
 		assert.ErrorContains(t, err, "repeats an earlier signer", name)
 	}
 }
 
 func TestSignRefusesKeysThatDisagreeOnTheCoin(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
-	_, mainnet := fleetOfType(t, 1, wallets.BTCType)
+	_, mainnet := fleetOn(t, 1, &chaincfg.MainNetParams)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
 	pkg, instr := tamperedPackage(t, env, func(b []byte) {
 		at := keyAt(t, b, xpubs[2])
 		copy(b[at:at+csp.XpubLen], mainnet[0])
 	})
-	_, err := ws[0].CheckBTCBatch(instr, pkg, testChainID)
+	_, err := btc.CheckBatch(ws[0].seed, ws[0].params, instr, pkg, testChainID)
 	assert.ErrorContains(t, err, "the keys disagree on the coin")
 }
 
@@ -348,7 +338,7 @@ func TestSignRefusesWhenOutpointsDisagree(t *testing.T) {
 	}}
 	mismatchedPkg := packOf(t, mismatched)
 
-	_, err := ws[0].CheckBTCBatch(instructionFor(mismatched, mismatchedPkg), mismatchedPkg, testChainID)
+	_, err := btc.CheckBatch(ws[0].seed, ws[0].params, instructionFor(mismatched, mismatchedPkg), mismatchedPkg, testChainID)
 	assert.ErrorContains(t, err, "describes a different outpoint")
 }
 
@@ -515,13 +505,13 @@ func TestSignStopsPartWayThroughWhenCancelled(t *testing.T) {
 	pkg := packOf(t, env)
 	instr := instructionFor(env, pkg)
 
-	b, err := ws[0].CheckBTCBatch(instr, pkg, testChainID)
+	b, err := btc.CheckBatch(ws[0].seed, ws[0].params, instr, pkg, testChainID)
 	require.NoError(t, err)
-	sigs, err := ws[0].SignBTCBatch(context.Background(), b)
+	sigs, err := btc.SignBatch(context.Background(), ws[0].seed, b)
 	require.NoError(t, err)
 	require.Len(t, sigs, 3)
 
-	_, err = ws[0].SignBTCBatch(&cancelledAfter{Context: context.Background(), n: 1}, b)
+	_, err = btc.SignBatch(&cancelledAfter{Context: context.Background(), n: 1}, ws[0].seed, b)
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -531,6 +521,6 @@ func TestSignRefusesAHardenedAddressIndex(t *testing.T) {
 	env.Inputs[0].Index = 1 << 31
 	pkg := packOf(t, env)
 
-	_, err := ws[0].CheckBTCBatch(instructionFor(env, pkg), pkg, testChainID)
+	_, err := btc.CheckBatch(ws[0].seed, ws[0].params, instructionFor(env, pkg), pkg, testChainID)
 	assert.ErrorContains(t, err, "is in the hardened range")
 }

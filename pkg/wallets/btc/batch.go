@@ -1,4 +1,4 @@
-package wallets
+package btc
 
 import (
 	"bytes"
@@ -17,8 +17,8 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/btc/htlc"
 )
 
-// BTCInputSignature is this machine's signature for one input.
-type BTCInputSignature struct {
+// InputSignature is this machine's signature for one input.
+type InputSignature struct {
 	// Index is the input's position in the transaction.
 	Index int
 	// Signature is DER-encoded, without the sighash type byte.
@@ -27,8 +27,8 @@ type BTCInputSignature struct {
 	PubKey []byte
 }
 
-// BTCBatch is a proposed batch that passed CheckBTCBatch.
-type BTCBatch struct {
+// Batch is a proposed batch that passed CheckBatch.
+type Batch struct {
 	env          csp.Envelope
 	tx           *wire.MsgTx
 	params       *chaincfg.Params
@@ -38,12 +38,9 @@ type BTCBatch struct {
 	escrowScript []byte
 }
 
-// CheckBTCBatch validates a proposed batch and returns it for SignBTCBatch.
-func (w *Wallet) CheckBTCBatch(instr csp.Instruction, raw []byte, chainID uint64) (*BTCBatch, error) {
-	keyParams, err := w.btcParams()
-	if err != nil {
-		return nil, err
-	}
+// CheckBatch validates a proposed batch for the key with the given seed and
+// chain parameters, and returns it for SignBatch.
+func CheckBatch(seed []byte, keyParams *chaincfg.Params, instr csp.Instruction, raw []byte, chainID uint64) (*Batch, error) {
 	// Bind the package to the finalized instruction. Decoding validates the
 	// signing set.
 	env, err := instr.BindPackage(raw, chainID)
@@ -51,14 +48,13 @@ func (w *Wallet) CheckBTCBatch(instr csp.Instruction, raw []byte, chainID uint64
 		return nil, err
 	}
 
-	// The signing keys' coin must be the one this key type names.
+	// The signing keys' coin must be this key's coin.
 	coin, err := env.CoinType()
 	if err != nil {
 		return nil, err
 	}
-	if want := btcCoinType(keyParams); coin != want {
-		return nil, fmt.Errorf("the proposal's keys are under coin %d', but this is a %s key, coin %d'",
-			coin, keyTypeName(w.KeyType), want)
+	if want := coinType(keyParams); coin != want {
+		return nil, fmt.Errorf("the proposal's keys are under coin %d', but this key is under coin %d'", coin, want)
 	}
 	// Key parameters only; no address is encoded, so one test network serves
 	// for all.
@@ -68,7 +64,7 @@ func (w *Wallet) CheckBTCBatch(instr csp.Instruction, raw []byte, chainID uint64
 	}
 
 	// This machine's key must be in the signing set.
-	minePK, err := btcPublishedKey(w.PrivateKey, params)
+	minePK, err := PublishedKey(seed, params)
 	if err != nil {
 		return nil, fmt.Errorf("deriving this machine's wallet key: %w", err)
 	}
@@ -78,7 +74,7 @@ func (w *Wallet) CheckBTCBatch(instr csp.Instruction, raw []byte, chainID uint64
 	}
 	if !slices.ContainsFunc(env.ParentXpubs, func(k []byte) bool { return bytes.Equal(k, minePKRaw) }) {
 		return nil, fmt.Errorf("this machine's m/%d'/%d' key is not among the envelope's %d signing keys",
-			BTCPurpose, coin, len(env.ParentXpubs))
+			Purpose, coin, len(env.ParentXpubs))
 	}
 
 	tx, err := decodeNonWitnessTx(env.RawUnsignedTx)
@@ -95,7 +91,7 @@ func (w *Wallet) CheckBTCBatch(instr csp.Instruction, raw []byte, chainID uint64
 	if err != nil {
 		return nil, fmt.Errorf("deriving account xpubs: %w", err)
 	}
-	b := &BTCBatch{env: env, tx: tx, params: params, accountXpubs: accountXpubs, threshold: int(env.Threshold)}
+	b := &Batch{env: env, tx: tx, params: params, accountXpubs: accountXpubs, threshold: int(env.Threshold)}
 
 	for i, in := range env.Inputs {
 		if tx.TxIn[i].PreviousOutPoint.Hash != in.Txid || tx.TxIn[i].PreviousOutPoint.Index != in.Vout {
@@ -124,12 +120,12 @@ func (w *Wallet) CheckBTCBatch(instr csp.Instruction, raw []byte, chainID uint64
 }
 
 // Txid returns the ID of the batch's transaction, in internal byte order.
-func (b *BTCBatch) Txid() [32]byte { return csp.TxidOf(b.env) }
+func (b *Batch) Txid() [32]byte { return csp.TxidOf(b.env) }
 
-// SignBTCBatch signs each input of a batch returned by w.CheckBTCBatch. It
-// returns signatures only; the witness is assembled by the facilitator. It stops
-// when ctx is done.
-func (w *Wallet) SignBTCBatch(ctx context.Context, b *BTCBatch) ([]BTCInputSignature, error) {
+// SignBatch signs each input of a batch that CheckBatch returned for the same
+// seed. It returns signatures only; the witness is assembled by the
+// facilitator. It stops when ctx is done.
+func SignBatch(ctx context.Context, seed []byte, b *Batch) ([]InputSignature, error) {
 	prevouts := txscript.NewMultiPrevOutFetcher(nil)
 	scripts := make([][]byte, len(b.env.Inputs))
 	for i, in := range b.env.Inputs {
@@ -155,7 +151,7 @@ func (w *Wallet) SignBTCBatch(ctx context.Context, b *BTCBatch) ([]BTCInputSigna
 	}
 
 	sigHashes := txscript.NewTxSigHashes(b.tx, prevouts)
-	out := make([]BTCInputSignature, 0, len(b.env.Inputs))
+	out := make([]InputSignature, 0, len(b.env.Inputs))
 	for i, in := range b.env.Inputs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -165,15 +161,15 @@ func (w *Wallet) SignBTCBatch(ctx context.Context, b *BTCBatch) ([]BTCInputSigna
 		if herr != nil {
 			return nil, fmt.Errorf("computing sighash for input %d: %w", i, herr)
 		}
-		sig, serr := w.SignBTCInput(b.env.AccountIndex, in.Chain, in.Index, sighash)
+		sig, serr := SignInput(seed, b.params, b.env.AccountIndex, in.Chain, in.Index, sighash)
 		if serr != nil {
 			return nil, fmt.Errorf("signing input %d: %w", i, serr)
 		}
-		pub, perr := w.BTCPubKey(b.env.AccountIndex, in.Chain, in.Index)
+		pub, perr := InputPubKey(seed, b.params, b.env.AccountIndex, in.Chain, in.Index)
 		if perr != nil {
 			return nil, fmt.Errorf("public key for input %d: %w", i, perr)
 		}
-		out = append(out, BTCInputSignature{Index: i, Signature: sig, PubKey: pub})
+		out = append(out, InputSignature{Index: i, Signature: sig, PubKey: pub})
 	}
 	return out, nil
 }

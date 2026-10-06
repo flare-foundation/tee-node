@@ -12,6 +12,7 @@ import (
 
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/wallets"
+	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 )
 
 // KeyDirectBackupPayload is the JSON-serializable form of a wallet
@@ -57,8 +58,8 @@ func NewKeyDirectBackupPayload(
 	if w.Status == nil {
 		return nil, errors.New("wallet status is nil")
 	}
-	if wallets.IsBTC(w.SigningAlgo) {
-		return nil, wallets.ErrBTCDirectBackupUnsupported
+	if w.SigningAlgo == wallets.BTCSignAlgo {
+		return nil, btc.ErrDirectBackupUnsupported
 	}
 	if !slices.Contains(wallets.Algos, w.SigningAlgo) {
 		return nil, fmt.Errorf("unsupported signing algorithm: %s", w.SigningAlgo.Hex())

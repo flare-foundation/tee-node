@@ -8,6 +8,7 @@ import (
 
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
+	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -46,7 +47,7 @@ type WalletStatus struct {
 // GenerateNewKey creates a wallet from the key generate instruction payload.
 func GenerateNewKey(kg wallet.IWalletKeyManagerKeyGenerate) (*Wallet, error) {
 	// A Bitcoin key needs a key type that names its coin.
-	if IsBTC(kg.SigningAlgo) {
+	if kg.SigningAlgo == BTCSignAlgo {
 		if _, err := BTCKeyParams(kg.KeyType); err != nil {
 			return nil, err
 		}
@@ -151,45 +152,6 @@ func (w *Wallet) KeyExistenceProof(teeID common.Address) (*wallet.IWalletKeyMana
 	}, nil
 }
 
-// SignBTCInput signs a BIP-143 sighash, without further hashing, with the key
-// at the given coordinates below m/87'/coin'.
-func (w *Wallet) SignBTCInput(account uint32, chain uint8, index uint32, sighash []byte) ([]byte, error) {
-	params, err := w.btcParams()
-	if err != nil {
-		return nil, err
-	}
-	if len(sighash) != 32 {
-		return nil, fmt.Errorf("sighash is %d bytes, want 32", len(sighash))
-	}
-	key, err := BTCDeriveKey(w.PrivateKey, params, account, chain, index)
-	if err != nil {
-		return nil, err
-	}
-	priv, err := key.ECPrivKey()
-	if err != nil {
-		return nil, fmt.Errorf("extracting private key: %w", err)
-	}
-	return signBTCSighash(priv, sighash)
-}
-
-// BTCPubKey returns the compressed public key at the given coordinates below
-// m/87'/coin'.
-func (w *Wallet) BTCPubKey(account uint32, chain uint8, index uint32) ([]byte, error) {
-	params, err := w.btcParams()
-	if err != nil {
-		return nil, err
-	}
-	key, err := BTCDeriveKey(w.PrivateKey, params, account, chain, index)
-	if err != nil {
-		return nil, err
-	}
-	pub, err := key.ECPubKey()
-	if err != nil {
-		return nil, fmt.Errorf("extracting public key: %w", err)
-	}
-	return pub.SerializeCompressed(), nil
-}
-
 // Sign returns a cryptographic signature of the message using the wallet's signing algorithm.
 func (w *Wallet) Sign(msg []byte) ([]byte, error) {
 	switch w.SigningAlgo {
@@ -203,15 +165,11 @@ func (w *Wallet) Sign(msg []byte) ([]byte, error) {
 		prv := ToECDSAUnsafe(w.PrivateKey)
 		return signVRF(prv, msg)
 	case BTCSignAlgo:
-		params, err := w.btcParams()
+		params, err := BTCKeyParams(w.KeyType)
 		if err != nil {
 			return nil, err
 		}
-		prv, err := btcWalletPrivateKey(w.PrivateKey, params)
-		if err != nil {
-			return nil, err
-		}
-		return signSHA256dSecp256k1ECDSA(prv, msg)
+		return btc.SignMessage(w.PrivateKey, params, msg)
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}
@@ -227,7 +185,7 @@ func VerifySignature(msg, signature, publicKey []byte, signingAlgo common.Hash) 
 	case VRFAlgo:
 		return verifyVRF(msg, signature, publicKey)
 	case BTCSignAlgo:
-		return verifySHA256dSecp256k1ECDSA(msg, signature, publicKey)
+		return btc.VerifyMessage(msg, signature, publicKey)
 	default:
 		return errors.New("unsupported signing algorithm")
 	}
@@ -242,8 +200,7 @@ func CheckPublicKey(publicKey []byte, signingAlgo common.Hash) error {
 		_, err := types.ParsePubKeyBytes(publicKey)
 		return err
 	case BTCSignAlgo:
-		_, err := parsePublishedBTCKey(publicKey)
-		return err
+		return btc.CheckPublishedKey(publicKey)
 	default:
 		return errors.New("unsupported signing algorithm")
 	}
@@ -274,11 +231,11 @@ func (w *Wallet) PubKey() ([]byte, error) {
 
 	case BTCSignAlgo:
 		// The Base58Check extended public key at m/87'/coin'.
-		params, err := w.btcParams()
+		params, err := BTCKeyParams(w.KeyType)
 		if err != nil {
 			return nil, err
 		}
-		key, err := btcPublishedKey(w.PrivateKey, params)
+		key, err := btc.PublishedKey(w.PrivateKey, params)
 		if err != nil {
 			return nil, fmt.Errorf("cannot derive the extended public key: %w", err)
 		}
@@ -300,7 +257,7 @@ func GenerateKey(signingAlgo common.Hash) ([]byte, error) {
 		return common.BigToHash(sk.D).Bytes(), nil
 	case BTCSignAlgo:
 		// A BIP-32 seed; signing keys are derived from it.
-		return generateBTCMaster()
+		return btc.GenerateSeed()
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}

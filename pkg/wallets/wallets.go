@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 
+	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -23,6 +25,9 @@ import (
 var EVMSignAlgo = utils.ToHash("keccak256-secp256k1-ecdsa")
 var VRFAlgo = utils.ToHash("keccak256-secp256k1-vrf")
 var XRPSignAlgo = utils.ToHash("sha512half-secp256k1-ecdsa")
+
+var BTCSignAlgo = utils.ToHash("sha256d-secp256k1-ecdsa")
+
 var Algos = []common.Hash{EVMSignAlgo, XRPSignAlgo, VRFAlgo, BTCSignAlgo}
 var XRPType = utils.ToHash("XRP")
 var EVMType = utils.ToHash("EVM")
@@ -31,6 +36,29 @@ var EVMType = utils.ToHash("EVM")
 var KeyExistenceCoder = abicoder.MustNew[wallet.IWalletKeyManagerKeyExistence](wallet.KeyExistenceStructArg)
 
 var backupIDCoder = abicoder.MustNew[wallet.IWalletBackupManagerBackupId](wallet.BackupIdStructArg)
+
+var BTCType = utils.ToHash("BTC")
+var TestBTCType = utils.ToHash("testBTC")
+
+var BTCKeyTypes = []common.Hash{BTCType, TestBTCType}
+
+// BTCKeyParams returns the chain parameters for a Bitcoin key type: mainnet for
+// BTCType and TestNet3 for TestBTCType. Other key types are rejected.
+func BTCKeyParams(keyType common.Hash) (*chaincfg.Params, error) {
+	switch keyType {
+	case BTCType:
+		return &chaincfg.MainNetParams, nil
+	case TestBTCType:
+		return &chaincfg.TestNet3Params, nil
+	default:
+		return nil, fmt.Errorf("key type %q is not a Bitcoin key type (want BTC or testBTC)", keyTypeName(keyType))
+	}
+}
+
+// keyTypeName returns the key type's name without its zero padding.
+func keyTypeName(keyType common.Hash) string {
+	return strings.TrimRight(string(keyType[:]), "\x00")
+}
 
 // ParseKeyGenerate decodes the key generation instruction payload.
 func ParseKeyGenerate(instructionData *instruction.DataFixed) (wallet.IWalletKeyManagerKeyGenerate, error) {
