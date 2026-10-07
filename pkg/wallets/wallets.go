@@ -51,13 +51,36 @@ func BTCKeyParams(keyType common.Hash) (*chaincfg.Params, error) {
 	case TestBTCType:
 		return &chaincfg.TestNet3Params, nil
 	default:
-		return nil, fmt.Errorf("key type %q is not a Bitcoin key type (want BTC or testBTC)", keyTypeName(keyType))
+		return nil, fmt.Errorf("key type %q is not a Bitcoin key type (want BTC or testBTC)", hashName(keyType))
 	}
 }
 
-// keyTypeName returns the key type's name without its zero padding.
-func keyTypeName(keyType common.Hash) string {
-	return strings.TrimRight(string(keyType[:]), "\x00")
+// hashName returns a name encoded with utils.ToHash, such as a key type or a
+// signing algorithm, without its zero padding.
+func hashName(h common.Hash) string {
+	return strings.TrimRight(string(h[:]), "\x00")
+}
+
+// keyTypesByAlgo lists the key types a key of each signing algorithm can be
+// generated under. It follows the pairs the contracts allow for a project.
+var keyTypesByAlgo = map[common.Hash][]common.Hash{
+	XRPSignAlgo: {XRPType},
+	EVMSignAlgo: {EVMType},
+	VRFAlgo:     {EVMType},
+	BTCSignAlgo: BTCKeyTypes,
+}
+
+// checkKeyTypeAndAlgo checks that a key of the key type can use the signing
+// algorithm.
+func checkKeyTypeAndAlgo(keyType, signingAlgo common.Hash) error {
+	keyTypes, ok := keyTypesByAlgo[signingAlgo]
+	if !ok {
+		return errors.New("signing algorithm not supported")
+	}
+	if !slices.Contains(keyTypes, keyType) {
+		return fmt.Errorf("key type %q cannot use signing algorithm %q", hashName(keyType), hashName(signingAlgo))
+	}
+	return nil
 }
 
 // ParseKeyGenerate decodes the key generation instruction payload.
@@ -113,11 +136,7 @@ func CheckKeyGenerate(newWalletRequest wallet.IWalletKeyManagerKeyGenerate, teeI
 		return errors.New("cosigner list contains duplicate addresses")
 	}
 
-	if !slices.Contains(Algos, newWalletRequest.SigningAlgo) {
-		return errors.New("signing algorithm not supported")
-	}
-
-	return nil
+	return checkKeyTypeAndAlgo(newWalletRequest.KeyType, newWalletRequest.SigningAlgo)
 }
 
 // ValidateWalletMemberCounts enforces the maximum number of administrators

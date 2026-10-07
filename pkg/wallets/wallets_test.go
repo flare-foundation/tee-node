@@ -650,12 +650,50 @@ func TestBTCKeyParams(t *testing.T) {
 	}
 }
 
-func TestGenerateNewKeyRefusesABitcoinKeyWithoutABitcoinKeyType(t *testing.T) {
-	_, err := GenerateNewKey(wallet.IWalletKeyManagerKeyGenerate{
-		KeyType:     utils.ToHash("XRP"),
-		SigningAlgo: BTCSignAlgo,
-	})
-	require.ErrorContains(t, err, "is not a Bitcoin key type")
+// Keys are generated only under the key type and signing algorithm pairs the
+// contracts allow.
+func TestKeyGenerationEnforcesKeyTypeAndAlgoPairs(t *testing.T) {
+	_, adminPubKeys := generateAdminKeyPair(t)
+	teeID := common.HexToAddress("0xdead")
+
+	for _, c := range []struct {
+		keyType     common.Hash
+		signingAlgo common.Hash
+		allowed     bool
+	}{
+		{XRPType, XRPSignAlgo, true},
+		{EVMType, EVMSignAlgo, true},
+		{EVMType, VRFAlgo, true},
+		{BTCType, BTCSignAlgo, true},
+		{TestBTCType, BTCSignAlgo, true},
+		{EVMType, XRPSignAlgo, false},
+		{XRPType, EVMSignAlgo, false},
+		{XRPType, VRFAlgo, false},
+		{BTCType, EVMSignAlgo, false},
+		{XRPType, BTCSignAlgo, false},
+		{utils.ToHash("DOGE"), BTCSignAlgo, false},
+	} {
+		name := hashName(c.keyType) + "/" + hashName(c.signingAlgo)
+		kg := createKeyGenerateRequest(teeID, common.HexToHash("0x01"), 1, c.keyType, c.signingAlgo, adminPubKeys, []common.Address{})
+
+		checkErr := CheckKeyGenerate(kg, teeID)
+		_, generateErr := GenerateNewKey(kg)
+		if c.allowed {
+			require.NoError(t, checkErr, name)
+			require.NoError(t, generateErr, name)
+			continue
+		}
+		require.ErrorContains(t, checkErr, "cannot use signing algorithm", name)
+		require.ErrorContains(t, generateErr, "cannot use signing algorithm", name)
+	}
+}
+
+// Every supported signing algorithm has key types to be generated under.
+func TestEveryAlgorithmHasKeyTypes(t *testing.T) {
+	require.Len(t, keyTypesByAlgo, len(Algos))
+	for _, algo := range Algos {
+		require.NotEmpty(t, keyTypesByAlgo[algo], hashName(algo))
+	}
 }
 
 // A bitcoin wallet publishes, signs and verifies through the btc package, under

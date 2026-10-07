@@ -46,11 +46,8 @@ type WalletStatus struct {
 
 // GenerateNewKey creates a wallet from the key generate instruction payload.
 func GenerateNewKey(kg wallet.IWalletKeyManagerKeyGenerate) (*Wallet, error) {
-	// A Bitcoin key needs a key type that names its coin.
-	if kg.SigningAlgo == BTCSignAlgo {
-		if _, err := BTCKeyParams(kg.KeyType); err != nil {
-			return nil, err
-		}
+	if err := checkKeyTypeAndAlgo(kg.KeyType, kg.SigningAlgo); err != nil {
+		return nil, err
 	}
 	sk, err := GenerateKey(kg.SigningAlgo)
 	if err != nil {
