@@ -64,7 +64,7 @@ func CheckBatch(seed []byte, keyParams *chaincfg.Params, instr csp.Instruction, 
 	}
 
 	// This machine's key must be in the signing set.
-	minePK, err := PublishedKey(seed, params)
+	minePK, err := PubKey(seed, params)
 	if err != nil {
 		return nil, fmt.Errorf("deriving this machine's wallet key: %w", err)
 	}

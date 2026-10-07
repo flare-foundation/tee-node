@@ -193,22 +193,22 @@ func TestVerifyMessageRejectsTheWrongKeyMessageOrForm(t *testing.T) {
 func TestCheckPublishedKey(t *testing.T) {
 	for _, params := range networks {
 		published := publishedKeyOf(t, newMachine(t, params))
-		require.NoError(t, btc.CheckPublishedKey(published))
+		require.NoError(t, btc.CheckPubKey(published))
 
 		deeper, err := parsed(t, published).Derive(0)
 		require.NoError(t, err)
-		assert.ErrorContains(t, btc.CheckPublishedKey([]byte(deeper.String())), "not published at m/87'")
+		assert.ErrorContains(t, btc.CheckPubKey([]byte(deeper.String())), "not published at m/87'")
 	}
 
 	ecdsaKey, err := crypto.GenerateKey()
 	require.NoError(t, err)
-	assert.Error(t, btc.CheckPublishedKey(crypto.FromECDSAPub(&ecdsaKey.PublicKey)[1:]), "a bare point was accepted")
+	assert.Error(t, btc.CheckPubKey(crypto.FromECDSAPub(&ecdsaKey.PublicKey)[1:]), "a bare point was accepted")
 
 	// The version bytes must match the coin.
 	mainnet := parsed(t, publishedKeyOf(t, newMachine(t, &chaincfg.MainNetParams)))
 	asTpub, err := mainnet.CloneWithVersion(chaincfg.TestNet3Params.HDPublicKeyID[:])
 	require.NoError(t, err)
-	assert.ErrorContains(t, btc.CheckPublishedKey([]byte(asTpub.String())), "not published at m/87'/1'")
+	assert.ErrorContains(t, btc.CheckPubKey([]byte(asTpub.String())), "not published at m/87'/1'")
 }
 
 func TestDerivationIsDeterministicAndPathSensitive(t *testing.T) {
@@ -344,7 +344,7 @@ func verifyDER(sig, msg, pubKey []byte) error {
 // publishedKeyOf returns the machine's published key.
 func publishedKeyOf(t *testing.T, m machine) []byte {
 	t.Helper()
-	k, err := btc.PublishedKey(m.seed, m.params)
+	k, err := btc.PubKey(m.seed, m.params)
 	require.NoError(t, err)
 	return []byte(k)
 }

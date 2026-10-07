@@ -60,9 +60,9 @@ func GenerateSeed() ([]byte, error) {
 	return seed, nil
 }
 
-// PublishedKey returns the wallet's published key: the Base58Check extended
+// PubKey returns the wallet's published key: the Base58Check extended
 // public key at m/87'/coin'.
-func PublishedKey(seed []byte, params *chaincfg.Params) (string, error) {
+func PubKey(seed []byte, params *chaincfg.Params) (string, error) {
 	master, err := newMaster(seed)
 	if err != nil {
 		return "", fmt.Errorf("deriving master key: %w", err)
@@ -93,16 +93,16 @@ func PublishedKey(seed []byte, params *chaincfg.Params) (string, error) {
 	return pub.String(), nil
 }
 
-// CheckPublishedKey checks that b is a published key: a Base58Check extended
+// CheckPubKey checks that b is a published key: a Base58Check extended
 // public key at m/87'/coin' whose version bytes match the coin.
-func CheckPublishedKey(b []byte) error {
-	_, err := parsePublishedKey(b)
+func CheckPubKey(b []byte) error {
+	_, err := parsePubKey(b)
 	return err
 }
 
-// parsePublishedKey parses a published key: a Base58Check extended public key
+// parsePubKey parses a published key: a Base58Check extended public key
 // at m/87'/coin' whose version bytes match the coin (xpub for 0', tpub for 1').
-func parsePublishedKey(b []byte) (*hdkeychain.ExtendedKey, error) {
+func parsePubKey(b []byte) (*hdkeychain.ExtendedKey, error) {
 	k, err := hdkeychain.NewKeyFromString(string(b))
 	if err != nil {
 		return nil, fmt.Errorf("not an extended key in Base58Check: %w", err)
@@ -143,7 +143,7 @@ func signInput(seed []byte, params *chaincfg.Params, account uint32, chain uint8
 	if err != nil {
 		return nil, nil, err
 	}
-	sig, err := signSighash(&k.key, pub, sighash)
+	sig, err := sign(&k.key, pub, sighash)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -179,7 +179,7 @@ func SignMessage(seed []byte, params *chaincfg.Params, msg []byte) ([]byte, erro
 // VerifyMessage verifies a SignMessage signature over msg against a published
 // key.
 func VerifyMessage(msg, signature, publishedKey []byte) error {
-	k, err := parsePublishedKey(publishedKey)
+	k, err := parsePubKey(publishedKey)
 	if err != nil {
 		return err
 	}

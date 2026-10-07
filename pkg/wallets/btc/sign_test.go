@@ -18,7 +18,7 @@ func TestASignatureThatDoesNotVerifyIsNotReleased(t *testing.T) {
 	sighash := make([]byte, 32)
 	sighash[0] = 0x5a
 
-	der, err := signSighash(&priv.Key, priv.PubKey().SerializeCompressed(), sighash)
+	der, err := sign(&priv.Key, priv.PubKey().SerializeCompressed(), sighash)
 	require.NoError(t, err)
 	require.NoError(t, verifySignature(priv.PubKey(), sighash, der))
 

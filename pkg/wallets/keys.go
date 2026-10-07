@@ -197,7 +197,7 @@ func CheckPublicKey(publicKey []byte, signingAlgo common.Hash) error {
 		_, err := types.ParsePubKeyBytes(publicKey)
 		return err
 	case BTCSignAlgo:
-		return btc.CheckPublishedKey(publicKey)
+		return btc.CheckPubKey(publicKey)
 	default:
 		return errors.New("unsupported signing algorithm")
 	}
@@ -232,7 +232,7 @@ func (w *Wallet) PubKey() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		key, err := btc.PublishedKey(w.PrivateKey, params)
+		key, err := btc.PubKey(w.PrivateKey, params)
 		if err != nil {
 			return nil, fmt.Errorf("cannot derive the extended public key: %w", err)
 		}

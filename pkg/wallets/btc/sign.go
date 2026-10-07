@@ -10,13 +10,13 @@ import (
 	"github.com/ethereum/go-ethereum/crypto/secp256k1"
 )
 
-// signSighash signs a 32-byte BIP-143 sighash and returns the DER signature
+// sign signs a 32-byte BIP-143 sighash and returns the DER signature
 // without the sighash type byte. It signs with libsecp256k1, which is constant
 // time, since btcec's signing leaks the nonce through timing. The nonce is
 // RFC 6979, so a retried batch signs identically. The signature is verified
 // with btcec before it is returned, since a faulty signature with a
 // deterministic nonce can leak the key. pub is the key's compressed public key.
-func signSighash(key *btcec.ModNScalar, pub, sighash []byte) ([]byte, error) {
+func sign(key *btcec.ModNScalar, pub, sighash []byte) ([]byte, error) {
 	if len(sighash) != 32 {
 		return nil, fmt.Errorf("sighash is %d bytes, want 32", len(sighash))
 	}

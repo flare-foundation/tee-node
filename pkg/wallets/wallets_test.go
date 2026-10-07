@@ -706,7 +706,7 @@ func TestBitcoinWalletDispatchesToBTC(t *testing.T) {
 
 		pub, err := w.PubKey()
 		require.NoError(t, err)
-		want, err := btc.PublishedKey(w.PrivateKey, params)
+		want, err := btc.PubKey(w.PrivateKey, params)
 		require.NoError(t, err)
 		require.Equal(t, want, string(pub))
 

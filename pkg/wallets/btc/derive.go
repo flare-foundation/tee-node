@@ -69,16 +69,16 @@ func (k *extendedPrivateKey) child(i uint32) (extendedPrivateKey, error) {
 	ilr := mac.Sum(nil)
 	defer clear(ilr)
 
-	var c extendedPrivateKey
-	if overflow := c.key.SetByteSlice(ilr[:32]); overflow {
+	var childKey extendedPrivateKey
+	if overflow := childKey.key.SetByteSlice(ilr[:32]); overflow {
 		return extendedPrivateKey{}, hdkeychain.ErrInvalidChild
 	}
-	c.key.Add(&k.key)
-	if c.key.IsZero() {
+	childKey.key.Add(&k.key)
+	if childKey.key.IsZero() {
 		return extendedPrivateKey{}, hdkeychain.ErrInvalidChild
 	}
-	copy(c.chainCode[:], ilr[32:])
-	return c, nil
+	copy(childKey.chainCode[:], ilr[32:])
+	return childKey, nil
 }
 
 // publicKey returns the compressed public key of a private key, computed with
