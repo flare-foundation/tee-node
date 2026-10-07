@@ -28,6 +28,12 @@ var noAdditional = sizeConstraint{
 	additionalVariableMessage: 0,
 }
 
+var btcBatch = sizeConstraint{
+	originalMessage:           50 * 1024,
+	additionalFixedMessage:    100 * 1024,
+	additionalVariableMessage: 0,
+}
+
 var restore = sizeConstraint{
 	originalMessage:           50 * 1024,
 	additionalFixedMessage:    100 * 1024,
@@ -43,7 +49,7 @@ func constraints(opType, opCommand common.Hash) (sizeConstraint, error) {
 		return restore, nil
 	case op.Pay, op.Reissue, op.EscrowCreate, op.EscrowReclaim, op.Consolidate:
 		if op.HashToOPType(opType) == op.BTC {
-			return defaultConstraint, nil
+			return btcBatch, nil
 		}
 		return noAdditional, nil
 	case op.TEEAttestation, op.KeyGenerate, op.KeyDelete:
@@ -76,7 +82,7 @@ func CheckSize(data *instruction.DataFixed) error {
 // CheckSizeVariableMessages enforces size limits on variable messages for the
 // given instruction command.
 func CheckSizeVariableMessages(opCommand common.Hash, variableMessages []hexutil.Bytes) error {
-	// The opType only affects the fixed-message limit.
+	// The variable-message limit does not depend on the opType.
 	c, err := constraints(common.Hash{}, opCommand)
 	if err != nil {
 		return err
