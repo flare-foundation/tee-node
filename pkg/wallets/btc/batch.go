@@ -103,6 +103,11 @@ func CheckBatch(seed []byte, keyParams *chaincfg.Params, instr csp.Instruction, 
 		if !in.IsEscrow {
 			continue
 		}
+		// The input's key must be one of the HTLC's timeout-branch keys.
+		if in.Chain != env.Escrow.Chain || in.Index != env.Escrow.Index {
+			return nil, fmt.Errorf("input %d: escrow input key at %d/%d, but the escrow's keys are at %d/%d",
+				i, in.Chain, in.Index, env.Escrow.Chain, env.Escrow.Index)
+		}
 		// An escrow input is spent through the HTLC's timeout branch, the
 		// wallet's k-of-n.
 		b.escrowScript, _, err = htlc.ForWallet(parentXpubs, env.AccountIndex, b.threshold, htlc.Terms{

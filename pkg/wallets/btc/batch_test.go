@@ -372,10 +372,10 @@ func TestASecondAccountDerivesItsOwnScript(t *testing.T) {
 	requireTwoMachinesSatisfyTheScript(t, ws, envA1, pkgA1, instrA1, scriptAcct1)
 }
 
-// An escrow input is signed against the HTLC script.
-func TestSignAnEscrowInputCommitsToTheHTLC(t *testing.T) {
-	ws, xpubs := fleet(t, 3)
-
+// escrowProposal returns a two-input proposal whose second input is an escrow
+// output, with that input's key at the given coordinates, and its escrow terms.
+func escrowProposal(t *testing.T, xpubs [][]byte, inputChain uint8, inputIndex uint32) (csp.Envelope, csp.Escrow) {
+	t.Helper()
 	custodian, _ := btcec.PrivKeyFromBytes(bytes.Repeat([]byte{0x42}, 32))
 	escrow := csp.Escrow{
 		PreimageHash:    sha256.Sum256([]byte("preimage")),
@@ -394,19 +394,25 @@ func TestSignAnEscrowInputCommitsToTheHTLC(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, tx.SerializeNoWitness(&buf))
 
-	env := csp.Envelope{
+	return csp.Envelope{
 		ProposerAddress: proposerAddress(),
 		Version:         csp.EnvelopeVersion, WalletID: [32]byte{0x01}, SourceID: testBTCSource,
 		EligibleGeneration: 1, PaymentCount: 1,
 		RawUnsignedTx: buf.Bytes(),
 		Inputs: []csp.Input{
 			{Txid: anchor, Vout: 0, ValueSat: uint64(inputValue), Chain: 0, Index: 0},
-			{Txid: escrowOut, Vout: 1, ValueSat: uint64(inputValue), Chain: escrow.Chain, Index: escrow.Index, IsEscrow: true},
+			{Txid: escrowOut, Vout: 1, ValueSat: uint64(inputValue), Chain: inputChain, Index: inputIndex, IsEscrow: true},
 		},
 		Escrow:      escrow,
 		ParentXpubs: xpubs,
 		Threshold:   2,
-	}
+	}, escrow
+}
+
+// An escrow input is signed against the HTLC script.
+func TestSignAnEscrowInputCommitsToTheHTLC(t *testing.T) {
+	ws, xpubs := fleet(t, 3)
+	env, escrow := escrowProposal(t, xpubs, 0, 5)
 	pkg := packOf(t, env)
 
 	htlcScript, _, err := htlc.ForWallet(env.XpubStrings(), env.AccountIndex, 2, htlc.Terms{
@@ -425,6 +431,21 @@ func TestSignAnEscrowInputCommitsToTheHTLC(t *testing.T) {
 		require.Len(t, sigs, 2)
 		_, ok := inScript[string(sigs[1].PubKey)]
 		assert.True(t, ok, "machine %d signed the escrow input with a key its HTLC does not contain", i)
+	}
+}
+
+// An escrow input whose key is not one of its HTLC's timeout-branch keys is
+// refused.
+func TestSignRefusesAnEscrowInputOutsideItsHTLC(t *testing.T) {
+	ws, xpubs := fleet(t, 3)
+	for _, c := range []struct {
+		chain uint8
+		index uint32
+	}{{0, 6}, {1, 5}} {
+		env, _ := escrowProposal(t, xpubs, c.chain, c.index)
+		pkg := packOf(t, env)
+		_, err := btc.CheckBatch(ws[0].seed, ws[0].params, instructionFor(env, pkg), pkg, testChainID)
+		assert.ErrorContains(t, err, "but the escrow's keys are at 0/5", "input key at %d/%d", c.chain, c.index)
 	}
 }
 
