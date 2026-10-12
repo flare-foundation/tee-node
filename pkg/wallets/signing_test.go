@@ -6,11 +6,13 @@ import (
 	"math/big"
 	"testing"
 
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rlp"
 	teetypes "github.com/flare-foundation/fcc-node/pkg/types"
+	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/payments"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/xrpl"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/encoding"
@@ -56,6 +58,44 @@ func TestSignKeccak256Secp256k1ECDSABasic(t *testing.T) {
 	require.Equal(t, privateKey.PublicKey, *recoveredPubKey)
 }
 
+func TestSignDoubleSHA256Secp256k1ECDSABasic(t *testing.T) {
+	privateKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	message := []byte("test message for signing")
+
+	signature, err := signDoubleSHA256Secp256k1ECDSA(privateKey, message)
+	require.NoError(t, err)
+
+	require.Equal(t, 65, len(signature))
+
+	messageHash := chainhash.DoubleHashB(message)
+	recoveredPubKey, err := crypto.SigToPub(messageHash, signature)
+	require.NoError(t, err)
+
+	require.Equal(t, privateKey.PublicKey, *recoveredPubKey)
+}
+
+func TestVerifyDoubleSHA256Secp256k1ECDSARejectsTheWrongKeyMessageOrForm(t *testing.T) {
+	w := btcWallet(t, TestBTCType)
+	published, err := w.PubKey()
+	require.NoError(t, err)
+	msg := []byte("backup split")
+	sig, err := w.Sign(msg)
+	require.NoError(t, err)
+	require.NoError(t, verifyDoubleSHA256Secp256k1ECDSA(msg, sig, published))
+
+	other, err := btcWallet(t, TestBTCType).PubKey()
+	require.NoError(t, err)
+	require.ErrorContains(t, verifyDoubleSHA256Secp256k1ECDSA(msg, sig, other), "signer mismatch")
+	require.ErrorContains(t, verifyDoubleSHA256Secp256k1ECDSA([]byte("another message"), sig, published), "signer mismatch")
+
+	// Only the published key is accepted, not its bare point.
+	pk, err := btc.ParsePubKey(published)
+	require.NoError(t, err)
+	require.ErrorContains(t, verifyDoubleSHA256Secp256k1ECDSA(msg, sig, teetypes.PubKeyToBytes(pk)), "Base58Check")
+}
+
 func TestVerifyRejectsHighSSignature(t *testing.T) {
 	privateKey, err := crypto.GenerateKey()
 	require.NoError(t, err)
@@ -85,6 +125,16 @@ func TestVerifyRejectsHighSSignature(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, verifySHA512HalfSecp256k1ECDSA(msg, sig, pubKey))
 		require.ErrorContains(t, verifySHA512HalfSecp256k1ECDSA(msg, toHighS(sig), pubKey), "non-canonical")
+	})
+
+	t.Run("double sha256", func(t *testing.T) {
+		w := btcWallet(t, TestBTCType)
+		published, err := w.PubKey()
+		require.NoError(t, err)
+		sig, err := w.Sign(msg)
+		require.NoError(t, err)
+		require.NoError(t, verifyDoubleSHA256Secp256k1ECDSA(msg, sig, published))
+		require.ErrorContains(t, verifyDoubleSHA256Secp256k1ECDSA(msg, toHighS(sig), published), "non-canonical")
 	})
 }
 

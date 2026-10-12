@@ -166,7 +166,13 @@ func (w *Wallet) Sign(msg []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		return btc.SignMessage(w.PrivateKey, params, msg)
+		sk, err := btc.PrivateKey(w.PrivateKey, params)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(sk)
+		prv := ToECDSAUnsafe(sk)
+		return signDoubleSHA256Secp256k1ECDSA(prv, msg)
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}
@@ -182,7 +188,7 @@ func VerifySignature(msg, signature, publicKey []byte, signingAlgo common.Hash) 
 	case VRFAlgo:
 		return verifyVRF(msg, signature, publicKey)
 	case BTCSignAlgo:
-		return btc.VerifyMessage(msg, signature, publicKey)
+		return verifyDoubleSHA256Secp256k1ECDSA(msg, signature, publicKey)
 	default:
 		return errors.New("unsupported signing algorithm")
 	}

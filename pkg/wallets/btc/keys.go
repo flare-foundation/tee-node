@@ -10,17 +10,13 @@ package btc
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 
 	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
-	"github.com/btcsuite/btcd/chaincfg/chainhash"
-	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/crypto/secp256k1"
-
-	"github.com/flare-foundation/fcc-node/pkg/utils"
 )
 
 // Purpose is the BIP-87 purpose index.
@@ -96,13 +92,13 @@ func PubKey(seed []byte, params *chaincfg.Params) (string, error) {
 // CheckPubKey checks that b is a published key: a Base58Check extended
 // public key at m/87'/coin' whose version bytes match the coin.
 func CheckPubKey(b []byte) error {
-	_, err := parsePubKey(b)
+	_, err := parseExtendedPublicKey(b)
 	return err
 }
 
-// parsePubKey parses a published key: a Base58Check extended public key
+// parseExtendedPublicKey parses a published key: a Base58Check extended public key
 // at m/87'/coin' whose version bytes match the coin (xpub for 0', tpub for 1').
-func parsePubKey(b []byte) (*hdkeychain.ExtendedKey, error) {
+func parseExtendedPublicKey(b []byte) (*hdkeychain.ExtendedKey, error) {
 	k, err := hdkeychain.NewKeyFromString(string(b))
 	if err != nil {
 		return nil, fmt.Errorf("not an extended key in Base58Check: %w", err)
@@ -161,44 +157,30 @@ func InputPubKey(seed []byte, params *chaincfg.Params, account uint32, chain uin
 	return publicKey(&k.key)
 }
 
-// SignMessage signs the double SHA-256 of msg with the key at m/87'/coin', as
-// a recoverable [R || S || V] signature. It signs the wallet's protocol
-// messages, such as backups; Bitcoin inputs are signed by keys below it.
-func SignMessage(seed []byte, params *chaincfg.Params, msg []byte) ([]byte, error) {
+// PrivateKey returns the 32-byte private key at m/87'/coin', whose public key
+// is the published key. It signs the wallet's protocol messages, such as
+// backups; Bitcoin inputs are signed by keys below it. The caller clears the
+// returned bytes.
+func PrivateKey(seed []byte, params *chaincfg.Params) ([]byte, error) {
 	k, err := walletKey(seed, params)
 	if err != nil {
 		return nil, err
 	}
 	defer k.zero()
-	var seckey [32]byte
-	k.key.PutBytes(&seckey)
-	defer clear(seckey[:])
-	return secp256k1.Sign(chainhash.DoubleHashB(msg), seckey[:])
+	sk := make([]byte, 32)
+	k.key.PutBytesUnchecked(sk)
+	return sk, nil
 }
 
-// VerifyMessage verifies a SignMessage signature over msg against a published
-// key.
-func VerifyMessage(msg, signature, publishedKey []byte) error {
-	k, err := parsePubKey(publishedKey)
+// ParsePubKey parses a published key and returns its public key.
+func ParsePubKey(b []byte) (*ecdsa.PublicKey, error) {
+	k, err := parseExtendedPublicKey(b)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pub, err := k.ECPubKey()
 	if err != nil {
-		return fmt.Errorf("extracting public key: %w", err)
+		return nil, fmt.Errorf("extracting public key: %w", err)
 	}
-	if err := utils.CheckCanonicalSignature(signature); err != nil {
-		return err
-	}
-	recovered, err := crypto.SigToPub(chainhash.DoubleHashB(msg), signature)
-	if err != nil {
-		return err
-	}
-	if recovered == nil {
-		return errors.New("signature verification failed: could not recover public key")
-	}
-	if crypto.PubkeyToAddress(*recovered) != crypto.PubkeyToAddress(*pub.ToECDSA()) {
-		return errors.New("signature verification failed: signer mismatch")
-	}
-	return nil
+	return pub.ToECDSA(), nil
 }

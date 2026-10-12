@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
+	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 	"github.com/flare-foundation/fcc-node/pkg/wallets/vrf"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/hash"
 )
@@ -33,6 +35,18 @@ func signSHA512HalfSecp256k1ECDSA(privateKey *ecdsa.PrivateKey, msg []byte) ([]b
 // The signature has format [R || S || V] where V is 0 or 1, and R and S have 32 bytes each.
 func signKeccak256Secp256k1ECDSA(privateKey *ecdsa.PrivateKey, msg []byte) ([]byte, error) {
 	hash := crypto.Keccak256(msg)
+	signature, err := crypto.Sign(hash, privateKey)
+	if err != nil {
+		return nil, err
+	}
+	return signature, nil
+}
+
+// signDoubleSHA256Secp256k1ECDSA hashes the message using (Bitcoin's) double SHA-256 and returns the recoverable ECDSA signature of the digest.
+// It uses the curve Secp256k1.
+// The signature has format [R || S || V] where V is 0 or 1, and R and S have 32 bytes each.
+func signDoubleSHA256Secp256k1ECDSA(privateKey *ecdsa.PrivateKey, msg []byte) ([]byte, error) {
+	hash := chainhash.DoubleHashB(msg)
 	signature, err := crypto.Sign(hash, privateKey)
 	if err != nil {
 		return nil, err
@@ -80,6 +94,30 @@ func verifyKeccak256Secp256k1ECDSA(msg, signature, publicKey []byte) error {
 		return err
 	}
 	msgHash := crypto.Keccak256(msg)
+	recovered, err := crypto.SigToPub(msgHash, signature)
+	if err != nil {
+		return err
+	}
+	if recovered == nil {
+		return errors.New("signature verification failed: could not recover public key")
+	}
+	if crypto.PubkeyToAddress(*recovered) != crypto.PubkeyToAddress(*pk) {
+		return errors.New("signature verification failed: signer mismatch")
+	}
+	return nil
+}
+
+// verifyDoubleSHA256Secp256k1ECDSA verifies the signature against a Bitcoin
+// published key: a Base58Check extended public key at m/87'/coin'.
+func verifyDoubleSHA256Secp256k1ECDSA(msg, signature, publicKey []byte) error {
+	pk, err := btc.ParsePubKey(publicKey)
+	if err != nil {
+		return err
+	}
+	if err := utils.CheckCanonicalSignature(signature); err != nil {
+		return err
+	}
+	msgHash := chainhash.DoubleHashB(msg)
 	recovered, err := crypto.SigToPub(msgHash, signature)
 	if err != nil {
 		return err

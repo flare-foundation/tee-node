@@ -1,17 +1,14 @@
 package btc_test
 
 import (
-	"bytes"
 	"crypto/rand"
 	"errors"
-	"math/big"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	btcecdsa "github.com/btcsuite/btcd/btcec/v2/ecdsa"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
-	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 	"github.com/stretchr/testify/assert"
@@ -139,54 +136,37 @@ func TestPublishedKeyDerivesTheSigningKeys(t *testing.T) {
 	}
 }
 
-// SignMessage uses the key at m/87'/coin' and verifies under the published key.
-func TestSignMessageVerifiesUnderThePublishedKey(t *testing.T) {
-	m := testMachine(t)
-	msg := []byte("backup split")
+// PrivateKey is the key at m/87'/coin', whose public key ParsePubKey returns
+// from the published key.
+func TestPrivateKeyIsThePublishedKey(t *testing.T) {
+	for _, params := range networks {
+		m := newMachine(t, params)
+		want, err := parsed(t, publishedKeyOf(t, m)).ECPubKey()
+		require.NoError(t, err)
 
-	sig, err := btc.SignMessage(m.seed, m.params, msg)
-	require.NoError(t, err)
-	require.Len(t, sig, 65, "not the recoverable [R || S || V] form the other algorithms use")
-	require.NoError(t, btc.VerifyMessage(msg, sig, publishedKeyOf(t, m)))
+		sk, err := btc.PrivateKey(m.seed, m.params)
+		require.NoError(t, err)
+		require.Len(t, sk, 32)
+		_, pub := btcec.PrivKeyFromBytes(sk)
+		assert.Equal(t, want.SerializeCompressed(), pub.SerializeCompressed(), "%s", params.Name)
 
-	// Check directly: the signature is over sha256d(msg) by the published key.
-	recovered, err := crypto.SigToPub(chainhash.DoubleHashB(msg), sig)
-	require.NoError(t, err)
-	want, err := parsed(t, publishedKeyOf(t, m)).ECPubKey()
-	require.NoError(t, err)
-	assert.Equal(t, want.SerializeCompressed(), crypto.CompressPubkey(recovered),
-		"the signature is not by the key at m/87'/coin' over sha256d(msg)")
+		got, err := btc.ParsePubKey(publishedKeyOf(t, m))
+		require.NoError(t, err)
+		assert.Equal(t, want.SerializeCompressed(), crypto.CompressPubkey(got), "%s", params.Name)
+	}
 }
 
-func TestVerifyMessageRejectsTheWrongKeyMessageOrForm(t *testing.T) {
+// ParsePubKey accepts only a published key in Base58Check.
+func TestParsePubKeyRejectsAnotherForm(t *testing.T) {
 	m := testMachine(t)
-	msg := []byte("backup split")
-	sig, err := btc.SignMessage(m.seed, m.params, msg)
-	require.NoError(t, err)
-	published := publishedKeyOf(t, m)
-
-	err = btc.VerifyMessage(msg, sig, publishedKeyOf(t, testMachine(t)))
-	assert.ErrorContains(t, err, "signer mismatch", "verified under another wallet's key")
-
-	err = btc.VerifyMessage([]byte("another message"), sig, published)
-	assert.ErrorContains(t, err, "signer mismatch", "verified a signature over another message")
-
-	// The high-S form of the signature is refused.
-	highS := bytes.Clone(sig)
-	s := new(big.Int).SetBytes(highS[32:64])
-	new(big.Int).Sub(crypto.S256().Params().N, s).FillBytes(highS[32:64])
-	highS[64] ^= 1
-	err = btc.VerifyMessage(msg, highS, published)
-	assert.ErrorContains(t, err, "non-canonical", "verified a high-S signature")
-
-	// Only a published key in Base58Check is accepted.
 	leaf, err := btc.InputPubKey(m.seed, m.params, 0, 0, 0)
 	require.NoError(t, err)
-	assert.ErrorContains(t, btc.VerifyMessage(msg, sig, leaf), "Base58Check", "verified under a bare point")
+	_, err = btc.ParsePubKey(leaf)
+	assert.ErrorContains(t, err, "Base58Check", "parsed a bare point")
 
-	deeper, err := parsed(t, published).Derive(0)
+	deeper, err := parsed(t, publishedKeyOf(t, m)).Derive(0)
 	require.NoError(t, err)
-	err = btc.VerifyMessage(msg, sig, []byte(deeper.String()))
+	_, err = btc.ParsePubKey([]byte(deeper.String()))
 	assert.ErrorContains(t, err, "not published at m/87'/1'")
 }
 
