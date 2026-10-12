@@ -49,7 +49,7 @@ func TestConstraints(t *testing.T) {
 		for _, oc := range []op.Command{op.Pay, op.Reissue, op.EscrowCreate, op.EscrowReclaim, op.Consolidate} {
 			got, err := constraints(op.BTC.Hash(), oc.Hash())
 			assert.NoError(t, err)
-			assert.Equal(t, btcBatch, got, "a bitcoin %s has no room for its envelope", oc)
+			assert.Equal(t, btcProposal, got, "a bitcoin %s has no room for its envelope", oc)
 
 			// CheckSizeVariableMessages looks the limit up without the opType.
 			noOpType, err := constraints(common.Hash{}, oc.Hash())

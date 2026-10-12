@@ -870,9 +870,9 @@ func TestProcessWithTimeout_NonCooperativeProcessor(t *testing.T) {
 	<-done
 }
 
-// A bitcoin batch is signed at Threshold and its result is final: no later
+// A bitcoin proposal is signed at Threshold and its result is final: no later
 // result follows it.
-func TestRouterBitcoinBatchResultIsFinal(t *testing.T) {
+func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 	teeNode, ps, ws := testutils.Setup(t)
 	numVoters, randSeed, epochID := 100, int64(12345), uint32(1)
 	_, _, providerPrivKeys := testutils.GenerateAndSetInitialPolicy(t, testutils.DefaultTestChainID, ps, numVoters, randSeed, epochID)

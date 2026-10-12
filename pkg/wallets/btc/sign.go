@@ -13,7 +13,7 @@ import (
 // sign signs a 32-byte BIP-143 sighash and returns the DER signature
 // without the sighash type byte. It signs with libsecp256k1, which is constant
 // time, since btcec's signing leaks the nonce through timing. The nonce is
-// RFC 6979, so a retried batch signs identically. The signature is verified
+// RFC 6979, so a retried proposal signs identically. The signature is verified
 // with btcec before it is returned, since a faulty signature with a
 // deterministic nonce can leak the key. pub is the key's compressed public key.
 func sign(key *btcec.ModNScalar, pub, sighash []byte) ([]byte, error) {

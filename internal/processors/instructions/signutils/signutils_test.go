@@ -598,7 +598,7 @@ func TestSignXRPLInvalidPrivateKey(t *testing.T) {
 	require.Error(t, err)
 }
 
-// buildBTCPayment returns a 2-of-3 batch instruction for the wallet with the
+// buildBTCPayment returns a 2-of-3 proposal instruction for the wallet with the
 // given cosigner data.
 func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosigners []common.Address, cosignersThreshold uint64) *instruction.DataFixed {
 	t.Helper()
@@ -739,7 +739,7 @@ func TestSignBTCInvalidSigningAlgoRejection(t *testing.T) {
 	require.ErrorContains(t, err, "algorithm")
 }
 
-// At End the batch is checked but not signed.
+// At End the proposal is checked but not signed.
 func TestSignBTCEndChecksButDoesNotSign(t *testing.T) {
 	setup := setupSignTest(t)
 	wal := setup.createWallet(t, 1, wallets.BTCType, wallets.BTCSignAlgo, []common.Address{}, 0)

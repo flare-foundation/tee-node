@@ -28,7 +28,7 @@ var noAdditional = sizeConstraint{
 	additionalVariableMessage: 0,
 }
 
-var btcBatch = sizeConstraint{
+var btcProposal = sizeConstraint{
 	originalMessage:           50 * 1024,
 	additionalFixedMessage:    100 * 1024,
 	additionalVariableMessage: 0,
@@ -49,7 +49,7 @@ func constraints(opType, opCommand common.Hash) (sizeConstraint, error) {
 		return restore, nil
 	case op.Pay, op.Reissue, op.EscrowCreate, op.EscrowReclaim, op.Consolidate:
 		if op.HashToOPType(opType) == op.BTC {
-			return btcBatch, nil
+			return btcProposal, nil
 		}
 		return noAdditional, nil
 	case op.TEEAttestation, op.KeyGenerate, op.KeyDelete:

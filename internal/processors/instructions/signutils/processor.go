@@ -22,6 +22,7 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/policy"
 	csigning "github.com/flare-foundation/go-flare-common/pkg/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/xrpl"
 )
 
@@ -193,7 +194,7 @@ func (p *Processor) SignXRPLPayment(
 	return []byte{}, nil, nil
 }
 
-// SignBTCPayment checks a settled CSP batch and, at Threshold, signs it.
+// SignBTCPayment checks a settled CSP proposal and, at Threshold, signs it.
 // OriginalMessage is the finalized instruction and AdditionalFixedMessage the
 // proposal package, bound to it by the package hash.
 func (p *Processor) SignBTCPayment(
@@ -211,11 +212,6 @@ func (p *Processor) SignBTCPayment(
 	if len(dataFixed.AdditionalFixedMessage) == 0 {
 		return nil, nil, errors.New("no proposal envelope was attached to the instruction")
 	}
-	// early check
-	if _, _, err := csp.SplitPackage(dataFixed.AdditionalFixedMessage); err != nil {
-		return nil, nil, err
-	}
-
 	teeID := p.TeeID()
 	keyIDs := instr.KeysFor(teeID)
 	if len(keyIDs) == 0 {
@@ -223,6 +219,10 @@ func (p *Processor) SignBTCPayment(
 	}
 
 	chainID, err := p.ChainID()
+	if err != nil {
+		return nil, nil, err
+	}
+	proposal, err := btc.ParseProposal(op.HashToOPCommand(dataFixed.OPCommand), instr, dataFixed.AdditionalFixedMessage, chainID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -239,14 +239,12 @@ func (p *Processor) SignBTCPayment(
 		return nil, nil, err
 	}
 
-	batches := make([]*btc.Batch, len(keys))
-	for i, w := range keys {
+	for _, w := range keys {
 		params, err := publicwallets.BTCKeyParams(w.KeyType)
 		if err != nil {
 			return nil, nil, err
 		}
-		batches[i], err = btc.CheckBatch(w.PrivateKey, params, instr, dataFixed.AdditionalFixedMessage, chainID)
-		if err != nil {
+		if err := btc.CheckProposal(w.PrivateKey, params, proposal); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -259,10 +257,9 @@ func (p *Processor) SignBTCPayment(
 		return nil, nil, errors.New("unexpected submission tag")
 	}
 
-	// All batches are bound to the same package, so they share a txid.
-	resp := types.BTCSignResponse{Txid: batches[0].Txid()}
-	for i, w := range keys {
-		sigs, serr := btc.SignBatch(ctx, w.PrivateKey, batches[i])
+	resp := types.BTCSignResponse{Txid: proposal.Txid()}
+	for _, w := range keys {
+		sigs, serr := btc.SignProposal(ctx, w.PrivateKey, proposal)
 		if serr != nil {
 			return nil, nil, serr
 		}
