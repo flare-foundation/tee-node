@@ -31,6 +31,7 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 	cwallet "github.com/flare-foundation/go-flare-common/pkg/tee/structs/wallet"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/walletpayments"
 	"github.com/stretchr/testify/require"
 )
 
@@ -916,7 +917,8 @@ func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 	env := csp.Envelope{
 		ProposerAddress: crypto.PubkeyToAddress(proposer.PublicKey),
 		Version:         csp.EnvelopeVersion, WalletID: walletID, SourceID: utils.ToHash("testBTC"),
-		EligibleGeneration: 1, PaymentCount: 1,
+		SequencePosition: 1, EligibleGeneration: 1, PaymentCount: 1,
+		WalletRegistry: common.Address{0x0e}, AccountHash: csp.AccountHashOf(utils.ToHash("testBTC"), "tb1qtestaccount"),
 		RawUnsignedTx: buf.Bytes(),
 		Inputs:        []csp.Input{{Txid: prevTxid, ValueSat: 20_000}},
 		ParentXpubs:   signers,
@@ -931,10 +933,11 @@ func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 	pkg := append(raw, sig...)
 
 	original, err := csp.EncodeInstruction(csp.Instruction{
-		TeeIDKeyIDPairs: []csp.TeeIDKeyIDPair{{TeeID: teeNode.TeeID(), KeyID: keyID}},
-		WalletID:        walletID,
-		SourceID:        env.SourceID,
-		PackageHash:     crypto.Keccak256Hash(pkg),
+		TeeIdKeyIdPairs:  []walletpayments.TeeIdKeyIdPair{{TeeId: teeNode.TeeID(), KeyId: keyID}},
+		WalletId:         walletID,
+		SourceId:         env.SourceID,
+		SequencePosition: env.SequencePosition,
+		PackageHash:      crypto.Keccak256Hash(pkg),
 	})
 	require.NoError(t, err)
 

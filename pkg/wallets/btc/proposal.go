@@ -15,18 +15,9 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/btc/address"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/htlc"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/witness"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 )
-
-// InputSignature is this machine's signature for one input.
-type InputSignature struct {
-	// Index is the input's position in the transaction.
-	Index int
-	// Signature is DER-encoded, without the sighash type byte.
-	Signature []byte
-	// PubKey is the compressed public key of the input's signing key.
-	PubKey []byte
-}
 
 // Proposal is a proposed transaction bound to its finalized instruction by
 // ParseProposal.
@@ -160,12 +151,6 @@ func (p *Proposal) parseEscrow(parentXpubs []string) error {
 		if inputEscrowIndex < 0 {
 			return errors.New("an escrow reclaim spends no escrow")
 		}
-		// The input's key must be one of the HTLC's timeout-branch keys.
-		input := env.Inputs[inputEscrowIndex]
-		if input.Chain != env.Escrow.Chain || input.Index != env.Escrow.Index {
-			return fmt.Errorf("input %d: escrow input key at %d/%d, but the escrow's keys are at %d/%d",
-				inputEscrowIndex, input.Chain, input.Index, env.Escrow.Chain, env.Escrow.Index)
-		}
 	default:
 		// pay, reissue and consolidate should not have any escrow
 		if inputEscrowIndex >= 0 || hasEscrowTerms(env.Escrow) {
@@ -180,10 +165,10 @@ func (p *Proposal) parseEscrow(parentXpubs []string) error {
 		p.threshold,
 		htlc.Terms{
 			PreimageHash:    env.Escrow.PreimageHash,
-			CustodianPubKey: env.Escrow.CustodianPubKey,
-			Timeout:         int64(env.Escrow.Timeout),
-			Chain:           address.Chain(env.Escrow.Chain),
-			Index:           env.Escrow.Index,
+			CustodianPubKey: env.Escrow.CounterpartyPubKey,
+			Timeout:         int64(env.Escrow.ExpiresAt),
+			Chain:           address.Chain(csp.EscrowTimeoutChain),
+			Index:           csp.EscrowTimeoutIndex,
 		},
 		p.params,
 	)
@@ -215,8 +200,7 @@ func (p *Proposal) parseEscrow(parentXpubs []string) error {
 
 // hasEscrowTerms reports whether the envelope carries escrow terms.
 func hasEscrowTerms(e csp.Escrow) bool {
-	return e.PreimageHash != [32]byte{} || len(e.CustodianPubKey) > 0 || e.Timeout != 0 ||
-		e.Chain != 0 || e.Index != 0
+	return e.PreimageHash != [32]byte{} || len(e.CounterpartyPubKey) > 0 || e.ExpiresAt != 0
 }
 
 // CheckProposal checks that the key with the given seed and chain parameters
@@ -247,7 +231,7 @@ func (p *Proposal) Txid() [32]byte { return csp.TxidOf(p.env) }
 // the given seed, which must have passed CheckProposal for it. It returns
 // signatures only; the witness is assembled by the facilitator. It stops when
 // ctx is done.
-func SignProposal(ctx context.Context, seed []byte, p *Proposal) ([]InputSignature, error) {
+func SignProposal(ctx context.Context, seed []byte, p *Proposal) ([]witness.InputSignature, error) {
 	prevouts := txscript.NewMultiPrevOutFetcher(nil)
 	scripts := make([][]byte, len(p.env.Inputs))
 	for i, in := range p.env.Inputs {
@@ -273,7 +257,7 @@ func SignProposal(ctx context.Context, seed []byte, p *Proposal) ([]InputSignatu
 	}
 
 	sigHashes := txscript.NewTxSigHashes(p.tx, prevouts)
-	out := make([]InputSignature, 0, len(p.env.Inputs))
+	out := make([]witness.InputSignature, 0, len(p.env.Inputs))
 	for i, in := range p.env.Inputs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -287,7 +271,7 @@ func SignProposal(ctx context.Context, seed []byte, p *Proposal) ([]InputSignatu
 		if serr != nil {
 			return nil, fmt.Errorf("signing input %d: %w", i, serr)
 		}
-		out = append(out, InputSignature{Index: i, Signature: sig, PubKey: pub})
+		out = append(out, witness.InputSignature{Index: i, Signature: sig, PubKey: pub})
 	}
 	return out, nil
 }

@@ -2,8 +2,8 @@ package types
 
 import (
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/flare-foundation/go-flare-common/pkg/abicoder"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/witness"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/payments"
@@ -32,10 +32,11 @@ type BTCSignResponse struct {
 	Signatures []BTCSignatureResponse `json:"signatures"`
 }
 
-// BTCSignatureResponse is one input's signature.
+// BTCSignatureResponse is one key's signature over one input. The embedded
+// signature's fields are encoded at the same level as keyId.
 type BTCSignatureResponse struct {
-	KeyID     uint64        `json:"keyId"`
-	Index     int           `json:"index"`
-	Signature hexutil.Bytes `json:"signature"`
-	PubKey    hexutil.Bytes `json:"pubKey"`
+	// KeyID is the wallet key that produced the signature, as the chain numbers
+	// the wallet's keys.
+	KeyID uint64 `json:"keyId"`
+	witness.InputSignature
 }

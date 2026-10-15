@@ -233,7 +233,7 @@ func (p *Processor) SignBTCPayment(
 	}
 
 	p.RLock()
-	keys, err := loadKeys(p.Storage, instr.WalletID, keyIDs, dataFixed, publicwallets.BTCKeyTypes, publicwallets.BTCSignAlgo)
+	keys, err := loadKeys(p.Storage, instr.WalletId, keyIDs, dataFixed, publicwallets.BTCKeyTypes, publicwallets.BTCSignAlgo)
 	p.RUnlock()
 	if err != nil {
 		return nil, nil, err
@@ -264,9 +264,7 @@ func (p *Processor) SignBTCPayment(
 			return nil, nil, serr
 		}
 		for _, s := range sigs {
-			resp.Signatures = append(resp.Signatures, types.BTCSignatureResponse{
-				KeyID: w.KeyID, Index: s.Index, Signature: s.Signature, PubKey: s.PubKey,
-			})
+			resp.Signatures = append(resp.Signatures, types.BTCSignatureResponse{KeyID: w.KeyID, InputSignature: s})
 		}
 	}
 

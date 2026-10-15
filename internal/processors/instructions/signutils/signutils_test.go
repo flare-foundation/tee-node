@@ -33,6 +33,7 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/payments"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/walletpayments"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/address"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/signing/secp256k1"
@@ -633,7 +634,9 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 	proposer, err := crypto.GenerateKey()
 	require.NoError(t, err)
 	env := csp.Envelope{
-		Version: csp.EnvelopeVersion, WalletID: s.walletID, SourceID: utils.ToHash("testBTC"), EligibleGeneration: 1, PaymentCount: 1,
+		Version: csp.EnvelopeVersion, WalletID: s.walletID, SourceID: utils.ToHash("testBTC"),
+		SequencePosition: 1, EligibleGeneration: 1, PaymentCount: 1,
+		WalletRegistry: common.Address{0x0e}, AccountHash: csp.AccountHashOf(utils.ToHash("testBTC"), "tb1qtestaccount"),
 		RawUnsignedTx:   buf.Bytes(),
 		Inputs:          []csp.Input{{Txid: prevTxid, Vout: 0, ValueSat: 20_000, Chain: 0, Index: 0}},
 		ProposerAddress: crypto.PubkeyToAddress(proposer.PublicKey),
@@ -651,10 +654,11 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 	pkg := append(raw, sig...)
 
 	original, err := csp.EncodeInstruction(csp.Instruction{
-		TeeIDKeyIDPairs: []csp.TeeIDKeyIDPair{{TeeID: s.teeID, KeyID: wal.KeyID}},
-		WalletID:        s.walletID,
-		SourceID:        env.SourceID,
-		PackageHash:     crypto.Keccak256Hash(pkg),
+		TeeIdKeyIdPairs:  []walletpayments.TeeIdKeyIdPair{{TeeId: s.teeID, KeyId: wal.KeyID}},
+		WalletId:         s.walletID,
+		SourceId:         env.SourceID,
+		SequencePosition: env.SequencePosition,
+		PackageHash:      crypto.Keccak256Hash(pkg),
 	})
 	require.NoError(t, err)
 
