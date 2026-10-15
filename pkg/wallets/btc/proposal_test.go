@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"fmt"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/txscript"
@@ -93,11 +93,25 @@ func twoOfThree(signers [][]byte) spec {
 // testBTCSource is the source ID of test network proposals.
 var testBTCSource = utils.ToHash("testBTC")
 
-// testRegistry and testAccountHash name the test account as the chain does.
-var (
-	testRegistry    = common.Address{0x0e}
-	testAccountHash = csp.AccountHashOf(testBTCSource, "tb1qtestaccount")
-)
+// testRegistry is the registry holding the test wallets.
+var testRegistry = common.Address{0x0e}
+
+// accountAddressOn returns the account's registered address, its anchor 0,
+// encoded for net.
+func accountAddressOn(t *testing.T, xpubs [][]byte, threshold uint32, account uint32, net *chaincfg.Params) string {
+	t.Helper()
+	h := sha256.Sum256(witnessScriptFor(t, xpubs, threshold, account, 0, 0))
+	a, err := btcutil.NewAddressWitnessScriptHash(h[:], net)
+	require.NoError(t, err)
+	return a.EncodeAddress()
+}
+
+// accountHashFor names the account of a signing set as the chain does,
+// keccak256(abi.encode(sourceId, accountAddress)).
+func accountHashFor(t *testing.T, xpubs [][]byte, threshold uint32, account uint32) [32]byte {
+	t.Helper()
+	return csp.AccountHashOf(testBTCSource, accountAddressOn(t, xpubs, threshold, account, keyParamsOf(t, xpubs)))
+}
 
 // proposal returns a one-input proposal for spec: its envelope, package,
 // instruction and witness script.
@@ -115,10 +129,10 @@ func proposal(t *testing.T, s spec) (csp.Envelope, []byte, csp.Instruction, []by
 
 	env := csp.Envelope{
 		ProposerAddress: proposerAddress(),
-		Version:         csp.EnvelopeVersion, WalletID: [32]byte{0x01}, SourceID: testBTCSource,
+		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
 		AccountIndex: s.account, SequencePosition: 1, EligibleGeneration: 1,
 		InstructionType: 0, PaymentCount: 1, AnchorIndex: 0, Nonce: 0, Attempt: 0,
-		WalletRegistry: testRegistry, AccountHash: testAccountHash,
+		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, s.signers, s.threshold, s.account),
 		RawUnsignedTx: buf.Bytes(),
 		Inputs: []csp.Input{
 			{Txid: prevTxid, Vout: 0, ValueSat: uint64(inputValue), Chain: s.chain, Index: s.index},
@@ -133,7 +147,8 @@ func proposal(t *testing.T, s spec) (csp.Envelope, []byte, csp.Instruction, []by
 // instructionFor returns the finalized instruction for a package.
 func instructionFor(env csp.Envelope, pkg []byte) csp.Instruction {
 	return csp.Instruction{
-		WalletId: env.WalletID, SourceId: env.SourceID, AccountIndex: env.AccountIndex,
+		WalletId: env.WalletId, SourceId: env.SourceId, AccountIndex: env.AccountIndex,
+		AccountHash:      env.AccountHash,
 		SequencePosition: env.SequencePosition, Attempt: env.Attempt,
 		PackageHash: crypto.Keccak256Hash(pkg),
 	}
@@ -158,15 +173,19 @@ func packOf(t *testing.T, e csp.Envelope) []byte {
 	return append(raw, sig...)
 }
 
-// tamperedPackage returns a signed package whose envelope bytes were edited
-// after encoding, so it holds an envelope Encode would refuse.
-func tamperedPackage(t *testing.T, env csp.Envelope, edit func(encoded []byte)) ([]byte, csp.Instruction) {
+// tamperedRefusal edits an encoded envelope, requires ParseProposal to refuse
+// the package holding it, and returns the envelope decoder's own reason, which
+// the package's fallback to its unsigned form would otherwise mask.
+func tamperedRefusal(t *testing.T, env csp.Envelope, edit func(encoded []byte)) error {
 	t.Helper()
 	raw, err := env.Encode()
 	require.NoError(t, err)
 	edit(raw)
-	pkg := append(raw, make([]byte, csp.ProposerSigLen)...)
-	return pkg, instructionFor(env, pkg)
+	pkg := append(append([]byte{}, raw...), make([]byte, csp.ProposerSigLen)...)
+	_, err = btc.ParseProposal(op.Pay, instructionFor(env, pkg), pkg, testChainID)
+	require.Error(t, err)
+	_, err = csp.Decode(raw)
+	return err
 }
 
 // keyAt returns the offset of a raw key in an encoded envelope.
@@ -275,29 +294,32 @@ func TestSignRefusesWhenThisMachineIsNotASigner(t *testing.T) {
 	assert.NoError(t, err, "machine 1 is in the set and must sign")
 }
 
-// An envelope of an earlier version is refused.
-func TestSignRefusesAnEarlierEnvelopeVersion(t *testing.T) {
+// An envelope that is not its canonical encoding is refused: a word appended
+// to it, as a field appended by a later layout would be, is not ignored.
+func TestSignRefusesANonCanonicalEnvelope(t *testing.T) {
 	_, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
-	earlier := csp.EnvelopeVersion - 1
-	pkg, instr := tamperedPackage(t, env, func(b []byte) {
-		// Word 0 is the tuple offset; word 1 is the version.
-		require.Equal(t, byte(csp.EnvelopeVersion), b[63])
-		b[63] = byte(earlier)
-	})
-	_, err := btc.ParseProposal(op.Pay, instr, pkg, testChainID)
-	assert.ErrorContains(t, err, fmt.Sprintf("envelope version %d, want %d", earlier, csp.EnvelopeVersion))
+	raw, err := env.Encode()
+	require.NoError(t, err)
+	h, err := env.Hash(testChainID)
+	require.NoError(t, err)
+	sig, err := crypto.Sign(accounts.TextHash(h[:]), proposerKey)
+	require.NoError(t, err)
+	pkg := append(append(raw, make([]byte, 32)...), sig...)
+	instr := instructionFor(env, pkg)
+
+	_, err = btc.ParseProposal(op.Pay, instr, pkg, testChainID)
+	assert.ErrorContains(t, err, "decoding the proposal package")
 }
 
 func TestSignRefusesAKeyNotAtTheWalletLevel(t *testing.T) {
 	_, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
-	pkg, instr := tamperedPackage(t, env, func(b []byte) {
+	err := tamperedRefusal(t, env, func(b []byte) {
 		b[keyAt(t, b, xpubs[2])+4] = 3 // depth
 	})
-	_, err := btc.ParseProposal(op.Pay, instr, pkg, testChainID)
 	assert.ErrorContains(t, err, "at depth 3, want 2")
 }
 
@@ -306,10 +328,9 @@ func TestSignRefusesAKeyThatIsNotAPublicKey(t *testing.T) {
 	_, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
-	pkg, instr := tamperedPackage(t, env, func(b []byte) {
+	err := tamperedRefusal(t, env, func(b []byte) {
 		b[keyAt(t, b, xpubs[2])+45] = 0x00
 	})
-	_, err := btc.ParseProposal(op.Pay, instr, pkg, testChainID)
 	assert.ErrorContains(t, err, "does not carry a compressed public key")
 }
 
@@ -322,12 +343,11 @@ func TestSignRefusesASignerRepeatedUpToSign(t *testing.T) {
 		"other chain code": func(k []byte) { k[13] ^= 0xff },
 		"negation":         func(k []byte) { k[45] ^= 0x01 },
 	} {
-		pkg, instr := tamperedPackage(t, env, func(b []byte) {
+		err := tamperedRefusal(t, env, func(b []byte) {
 			at := keyAt(t, b, xpubs[2])
 			copy(b[at:at+csp.XpubLen], xpubs[0])
 			repeat(b[at : at+csp.XpubLen])
 		})
-		_, err := btc.ParseProposal(op.Pay, instr, pkg, testChainID)
 		assert.ErrorContains(t, err, "repeats an earlier signer", name)
 	}
 }
@@ -337,11 +357,10 @@ func TestSignRefusesKeysThatDisagreeOnTheCoin(t *testing.T) {
 	_, mainnet := fleetOn(t, 1, &chaincfg.MainNetParams)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
-	pkg, instr := tamperedPackage(t, env, func(b []byte) {
+	err := tamperedRefusal(t, env, func(b []byte) {
 		at := keyAt(t, b, xpubs[2])
 		copy(b[at:at+csp.XpubLen], mainnet[0])
 	})
-	_, err := btc.ParseProposal(op.Pay, instr, pkg, testChainID)
 	assert.ErrorContains(t, err, "the keys disagree on the coin")
 }
 
@@ -427,9 +446,9 @@ func escrowCreateProposal(t *testing.T, xpubs [][]byte, n int) csp.Envelope {
 	t.Helper()
 	env := csp.Envelope{
 		ProposerAddress: proposerAddress(),
-		Version:         csp.EnvelopeVersion, WalletID: [32]byte{0x01}, SourceID: testBTCSource,
+		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
 		SequencePosition: 1, EligibleGeneration: 1, InstructionType: kindEscrowCreate,
-		WalletRegistry: testRegistry, AccountHash: testAccountHash,
+		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, xpubs, 2, 0),
 		Escrow:      testEscrow(),
 		ParentXpubs: xpubs,
 		Threshold:   2,
@@ -465,9 +484,9 @@ func escrowProposal(t *testing.T, xpubs [][]byte) csp.Envelope {
 
 	return csp.Envelope{
 		ProposerAddress: proposerAddress(),
-		Version:         csp.EnvelopeVersion, WalletID: [32]byte{0x01}, SourceID: testBTCSource,
+		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
 		SequencePosition: 1, EligibleGeneration: 1, InstructionType: kindEscrowReclaim,
-		WalletRegistry: testRegistry, AccountHash: testAccountHash,
+		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, xpubs, 2, 0),
 		RawUnsignedTx: buf.Bytes(),
 		Inputs: []csp.Input{
 			{Txid: anchor, Vout: 0, ValueSat: uint64(inputValue), Chain: 0, Index: 0},
@@ -666,4 +685,150 @@ func TestSignRefusesAHardenedAddressIndex(t *testing.T) {
 
 	_, err := btc.ParseProposal(op.Pay, instructionFor(env, pkg), pkg, testChainID)
 	assert.ErrorContains(t, err, "is in the hardened range")
+}
+
+// The envelope's signing set must derive the account the instruction names,
+// whichever encoding of the coin's networks the account was registered under.
+func TestParseHoldsTheSigningSetToTheAccount(t *testing.T) {
+	ws, xpubs := fleet(t, 3)
+	_, outsider := fleet(t, 1)
+
+	// Registered on regtest, which shares the test coin with testnet.
+	env, _, _, _ := proposal(t, twoOfThree(xpubs))
+	env.AccountHash = csp.AccountHashOf(testBTCSource,
+		accountAddressOn(t, xpubs, 2, 0, &chaincfg.RegressionNetParams))
+	pkg := packOf(t, env)
+	_, err := checkAndSign(op.Pay, ws[0], instructionFor(env, pkg), pkg)
+	require.NoError(t, err)
+
+	// A set holding this machine's key and a key that is not the wallet's,
+	// named under the wallet's own account.
+	wallet := env.AccountHash
+	forged := [][]byte{xpubs[0], xpubs[1], outsider[0]}
+	env, _, _, _ = proposal(t, twoOfThree(forged))
+	env.AccountHash = wallet
+	err = parse(t, op.Pay, env)
+	assert.ErrorContains(t, err, "do not derive the account the instruction names")
+
+	// The wallet's keys under another account index.
+	env, _, _, _ = proposal(t, twoOfThree(xpubs))
+	env.AccountIndex = 1
+	env.AccountHash = wallet
+	assert.ErrorContains(t, parse(t, op.Pay, env), "do not derive the account the instruction names")
+
+	// The same address under another source.
+	env, _, _, _ = proposal(t, twoOfThree(xpubs))
+	env.SourceId = utils.ToHash("BTC")
+	assert.ErrorContains(t, parse(t, op.Pay, env), "do not derive the account the instruction names")
+
+	// A mainnet address does not name a test account.
+	env, _, _, _ = proposal(t, twoOfThree(xpubs))
+	env.AccountHash = csp.AccountHashOf(testBTCSource,
+		accountAddressOn(t, xpubs, 2, 0, &chaincfg.MainNetParams))
+	assert.ErrorContains(t, parse(t, op.Pay, env), "do not derive the account the instruction names")
+}
+
+// changePkScript returns the account's change scriptPubKey (1/0).
+func changePkScript(t *testing.T, xpubs [][]byte) []byte {
+	t.Helper()
+	return p2wsh(t, witnessScriptFor(t, xpubs, 2, 0, 1, 0))
+}
+
+// voidProposal returns a nullified escrow operation of the given kind: two of
+// the wallet's coins merged after the batch prefix into the given outputs, no
+// escrow and no terms.
+func voidProposal(t *testing.T, xpubs [][]byte, kind uint8, outputs ...*wire.TxOut) csp.Envelope {
+	t.Helper()
+	tx := wire.NewMsgTx(3)
+	var inputs []csp.Input
+	for i := range 2 {
+		prev := chainhash.Hash{0x77, byte(i)}
+		tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&prev, 0), nil, nil))
+		inputs = append(inputs, csp.Input{Txid: prev, Vout: 0, ValueSat: uint64(inputValue), Index: uint32(i)})
+	}
+	anchor := p2wsh(t, witnessScriptFor(t, xpubs, 2, 0, 0, 0))
+	tx.AddTxOut(wire.NewTxOut(10_000, anchor))
+	tx.AddTxOut(wire.NewTxOut(330, []byte{txscript.OP_1, 0x02, 0x4e, 0x73}))
+	tx.AddTxOut(wire.NewTxOut(0, []byte{txscript.OP_RETURN, 0x0c, 'F', 'L', 'R', 0, 0, 0, 0, 0, 0, 0, 0, 1}))
+	for _, o := range outputs {
+		tx.AddTxOut(o)
+	}
+	var buf bytes.Buffer
+	require.NoError(t, tx.SerializeNoWitness(&buf))
+	return csp.Envelope{
+		ProposerAddress: proposerAddress(),
+		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
+		SequencePosition: 1, EligibleGeneration: 1, InstructionType: kind, Attempt: 1,
+		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, xpubs, 2, 0),
+		RawUnsignedTx: buf.Bytes(),
+		Inputs:        inputs,
+		ParentXpubs:   xpubs,
+		Threshold:     2,
+	}
+}
+
+// A nullified escrow create or reclaim is dispatched under Consolidate while
+// its envelope keeps the escrow's kind; it is signed as the consolidation it
+// is, and only in that shape.
+func TestParseSignsANullifiedEscrowUnderConsolidate(t *testing.T) {
+	ws, xpubs := fleet(t, 3)
+	change := changePkScript(t, xpubs)
+	elsewhere := []byte{0x00, 0x14, 0x01}
+	for _, kind := range []uint8{kindEscrowCreate, kindEscrowReclaim} {
+		env := voidProposal(t, xpubs, kind, wire.NewTxOut(inputValue-20_000, change))
+		pkg := packOf(t, env)
+		sigs, err := checkAndSign(op.Consolidate, ws[0], instructionFor(env, pkg), pkg)
+		require.NoError(t, err, "kind %d", kind)
+		require.Len(t, sigs, 2)
+
+		// Under its own command the void is judged as the escrow it is not.
+		escrowCommand := op.EscrowCreate
+		if kind == kindEscrowReclaim {
+			escrowCommand = op.EscrowReclaim
+		}
+		assert.Error(t, parse(t, escrowCommand, env), "kind %d", kind)
+
+		for name, c := range map[string]struct {
+			env  csp.Envelope
+			want string
+		}{
+			"pays elsewhere": {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, elsewhere)), "output 4"},
+			"pays no change": {voidProposal(t, xpubs, kind), "creates no output for the wallet"},
+			"splits a coin":  {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, change)), "is not a consolidation"},
+		} {
+			assert.ErrorContains(t, parse(t, op.Consolidate, c.env), c.want, "kind %d: %s", kind, name)
+		}
+
+		withTerms := env
+		withTerms.Escrow = testEscrow()
+		assert.ErrorContains(t, parse(t, op.Consolidate, withTerms), "a nullified escrow operation carries an escrow", "kind %d", kind)
+
+		withPayments := env
+		withPayments.PaymentCount = 1
+		assert.ErrorContains(t, parse(t, op.Consolidate, withPayments), "declares 1 payments", "kind %d", kind)
+	}
+
+	// A reclaim that still spends its escrow is not a void.
+	reclaim := escrowProposal(t, xpubs)
+	assert.ErrorContains(t, parse(t, op.Consolidate, reclaim), "carries an escrow")
+
+	// Consolidate does not accept a payment.
+	env, _, _, _ := proposal(t, twoOfThree(xpubs))
+	assert.ErrorContains(t, parse(t, op.Consolidate, env), "but the envelope is kind 0")
+}
+
+// An escrow may expire after 2038-01-19, up to nLockTime's ceiling: its
+// timeout is pushed as a 5-byte script number from 0x80000000.
+func TestSignAnEscrowExpiringAfter2038(t *testing.T) {
+	ws, xpubs := fleet(t, 3)
+	for _, expiresAt := range []uint64{0x80000000, 0xFFFFFFFF} {
+		env := escrowProposal(t, xpubs)
+		env.Escrow.ExpiresAt = expiresAt
+		pkg := packOf(t, env)
+		sigs, err := checkAndSign(op.EscrowReclaim, ws[0], instructionFor(env, pkg), pkg)
+		require.NoError(t, err, "expiry %#x", expiresAt)
+		require.Len(t, sigs, 2)
+		_, ok := pubkeyOrder(t, htlcScriptOf(t, env))[string(sigs[1].PubKey)]
+		assert.True(t, ok)
+	}
 }

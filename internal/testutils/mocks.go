@@ -24,12 +24,14 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/address"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/random"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
-	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/payments"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/verification"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/wallet"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/walletpayments"
 	"github.com/stretchr/testify/require"
 )
 
@@ -141,9 +143,9 @@ func BuildMockPaymentOriginalMessage(
 ) []byte {
 	t.Helper()
 
-	originalMessage := payments.ITeePaymentsPaymentInstructionMessage{
+	originalMessage := walletpayments.IPaymentsPaymentInstructionMessage{
 		WalletId: mockWallet,
-		TeeIdKeyIdPairs: []payments.TeeIdKeyIdPair{{
+		TeeIdKeyIdPairs: []walletpayments.TeeIdKeyIdPair{{
 			TeeId: teeID,
 			KeyId: keyID,
 		}},
@@ -156,7 +158,7 @@ func BuildMockPaymentOriginalMessage(
 		Nonce:            uint64(0),
 	}
 
-	originalMessageEncoded, err := abi.Arguments{payments.MessageArguments[op.Pay]}.Pack(originalMessage)
+	originalMessageEncoded, err := abi.Arguments{walletpayments.MessageArguments[op.Pay]}.Pack(originalMessage)
 	require.NoError(t, err)
 
 	return originalMessageEncoded
@@ -344,4 +346,20 @@ func StartMockSignServer(t *testing.T, actionResponseChan chan *types.ActionResu
 	t.Cleanup(srv.Close)
 
 	return srv.URL
+}
+
+// BTCAccountHash names the account of a Bitcoin signing set at account index 0
+// as the chain does: keccak256(abi.encode(sourceID, accountAddress)), where the
+// account address is the set's anchor 0 (the P2WSH multisig at external index
+// 0), encoded for the keys' network.
+func BTCAccountHash(t *testing.T, sourceID [32]byte, signers [][]byte, threshold uint32) [32]byte {
+	t.Helper()
+	env := csp.Envelope{ParentXpubs: signers}
+	params, err := env.KeyParams()
+	require.NoError(t, err)
+	acct, err := address.DeriveAccountXpubs(env.XpubStrings(), 0, params)
+	require.NoError(t, err)
+	addr, _, _, err := address.Derive(acct, int(threshold), address.External, 0, params)
+	require.NoError(t, err)
+	return csp.AccountHashOf(sourceID, addr.EncodeAddress())
 }
