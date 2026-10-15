@@ -13,7 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	teetypes "github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
-	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/payments"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/walletpayments"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/xrpl"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/encoding"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/hash"
@@ -210,9 +210,9 @@ func encodeToSign(tx *types.DynamicFeeTx, chainID *big.Int) ([]byte, error) {
 func TestXRPLSigning(t *testing.T) {
 	wal := setupTestWallet(t, XRPSignAlgo)
 
-	originalMessage := payments.ITeePaymentsPaymentInstructionMessage{
+	originalMessage := walletpayments.IPaymentsPaymentInstructionMessage{
 		WalletId: wal.WalletID,
-		TeeIdKeyIdPairs: []payments.TeeIdKeyIdPair{{
+		TeeIdKeyIdPairs: []walletpayments.TeeIdKeyIdPair{{
 			TeeId: common.BytesToAddress([]byte("random")),
 			KeyId: wal.KeyID,
 		}},

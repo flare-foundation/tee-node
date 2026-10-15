@@ -11,7 +11,7 @@ import (
 	"github.com/flare-foundation/fcc-node/pkg/processorutils"
 	wallets "github.com/flare-foundation/fcc-node/pkg/wallets"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
-	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/payments"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/walletpayments"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/xrpl"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/signing/secp256k1"
@@ -59,7 +59,7 @@ func xrplPrivateKeys(keys []*wallets.Wallet) ([]*ecdsa.PrivateKey, error) {
 
 // buildSignedXRPLTx constructs and signs a multisig XRPL transaction for the
 // given fee schedule try index.
-func buildSignedXRPLTx(inst payments.ITeePaymentsPaymentInstructionMessage, privateKeys []*ecdsa.PrivateKey, try int) (map[string]any, error) {
+func buildSignedXRPLTx(inst walletpayments.IPaymentsPaymentInstructionMessage, privateKeys []*ecdsa.PrivateKey, try int) (map[string]any, error) {
 	tx, err := xrpl.PaymentTxFromInstruction(inst, try)
 	if err != nil {
 		return nil, err
