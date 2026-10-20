@@ -901,8 +901,7 @@ func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 		}
 		pub, err := btc.PubKey(s, &chaincfg.TestNet3Params)
 		require.NoError(t, err)
-		signers[i], err = csp.DecodeXpub(pub)
-		require.NoError(t, err)
+		signers[i] = []byte(pub)
 	}
 
 	prevTxid := chainhash.Hash{0x77}
@@ -919,9 +918,10 @@ func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 		WalletId:        walletID, SourceId: utils.ToHash("testBTC"),
 		SequencePosition: 1, EligibleGeneration: 1, PaymentCount: 1,
 		WalletRegistry: common.Address{0x0e}, AccountHash: testutils.BTCAccountHash(t, utils.ToHash("testBTC"), signers, 2),
+		FeeReference:  csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		RawUnsignedTx: buf.Bytes(),
 		Inputs:        []csp.Input{{Txid: prevTxid, ValueSat: 20_000}},
-		ParentXpubs:   signers,
+		PublicKeys:    signers,
 		Threshold:     2,
 	}
 	raw, err := env.Encode()
@@ -932,14 +932,14 @@ func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 	require.NoError(t, err)
 	pkg := append(raw, sig...)
 
-	original, err := csp.EncodeInstruction(csp.Instruction{
+	original, err := csp.Instruction{
 		TeeIdKeyIdPairs:  []walletpayments.TeeIdKeyIdPair{{TeeId: teeNode.TeeID(), KeyId: keyID}},
 		WalletId:         walletID,
 		SourceId:         env.SourceId,
 		AccountHash:      env.AccountHash,
 		SequencePosition: env.SequencePosition,
 		PackageHash:      crypto.Keccak256Hash(pkg),
-	})
+	}.Encode()
 	require.NoError(t, err)
 
 	action := testutils.BuildMockInstructionAction(t, op.BTC, op.Pay, original, providerPrivKeys,

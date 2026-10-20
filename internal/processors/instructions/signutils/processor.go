@@ -257,7 +257,7 @@ func (p *Processor) SignBTCPayment(
 		return nil, nil, errors.New("unexpected submission tag")
 	}
 
-	resp := types.BTCSignResponse{Txid: proposal.Txid()}
+	resp := types.BTCSignResponse{TxID: common.Hash(proposal.TxID())}
 	for _, w := range keys {
 		sigs, serr := btc.SignProposal(ctx, w.PrivateKey, proposal)
 		if serr != nil {

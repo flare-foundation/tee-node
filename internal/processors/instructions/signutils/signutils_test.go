@@ -619,8 +619,7 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 		}
 		pub, err := key.PubKey()
 		require.NoError(t, err)
-		signers[i], err = csp.DecodeXpub(string(pub))
-		require.NoError(t, err)
+		signers[i] = pub
 	}
 
 	prevTxid := chainhash.Hash{0x77}
@@ -636,10 +635,11 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 		WalletId: s.walletID, SourceId: utils.ToHash("testBTC"),
 		SequencePosition: 1, EligibleGeneration: 1, PaymentCount: 1,
 		WalletRegistry: common.Address{0x0e}, AccountHash: testutils.BTCAccountHash(t, utils.ToHash("testBTC"), signers, 2),
+		FeeReference:    csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		RawUnsignedTx:   buf.Bytes(),
 		Inputs:          []csp.Input{{Txid: prevTxid, Vout: 0, ValueSat: 20_000, Chain: 0, Index: 0}},
 		ProposerAddress: crypto.PubkeyToAddress(proposer.PublicKey),
-		ParentXpubs:     signers,
+		PublicKeys:      signers,
 		Threshold:       2,
 	}
 	raw, err := env.Encode()
@@ -652,14 +652,14 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 	require.NoError(t, err)
 	pkg := append(raw, sig...)
 
-	original, err := csp.EncodeInstruction(csp.Instruction{
+	original, err := csp.Instruction{
 		TeeIdKeyIdPairs:  []walletpayments.TeeIdKeyIdPair{{TeeId: s.teeID, KeyId: wal.KeyID}},
 		WalletId:         s.walletID,
 		SourceId:         env.SourceId,
 		AccountHash:      env.AccountHash,
 		SequencePosition: env.SequencePosition,
 		PackageHash:      crypto.Keccak256Hash(pkg),
-	})
+	}.Encode()
 	require.NoError(t, err)
 
 	return &instruction.DataFixed{
@@ -705,7 +705,7 @@ func TestSignBTCCosignerValidationThreshold(t *testing.T) {
 
 	env, _, err := csp.SplitPackage(instr.AdditionalFixedMessage)
 	require.NoError(t, err)
-	require.Equal(t, common.Hash(csp.TxidOf(env)), resp.Txid)
+	require.Equal(t, common.Hash(env.TxID()), resp.TxID)
 }
 
 func TestSignBTCSignsUnderEitherBitcoinKeyType(t *testing.T) {

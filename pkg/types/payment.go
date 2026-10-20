@@ -3,7 +3,7 @@ package types
 import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/flare-foundation/go-flare-common/pkg/abicoder"
-	"github.com/flare-foundation/go-flare-common/pkg/btc/witness"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/multisig"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/walletpayments"
@@ -28,7 +28,9 @@ type XRPSignResponse []map[string]any
 // BTCSignResponse holds a machine's signatures for a bitcoin proposal, one per
 // input for each of its keys. The facilitator assembles the witnesses.
 type BTCSignResponse struct {
-	Txid       common.Hash            `json:"txid"`
+	// TxID is the transaction's ID in internal byte order, the reverse of the
+	// form block explorers display.
+	TxID       common.Hash            `json:"txid"`
 	Signatures []BTCSignatureResponse `json:"signatures"`
 }
 
@@ -38,5 +40,5 @@ type BTCSignatureResponse struct {
 	// KeyID is the wallet key that produced the signature, as the chain numbers
 	// the wallet's keys.
 	KeyID uint64 `json:"keyId"`
-	witness.InputSignature
+	multisig.InputSignature
 }

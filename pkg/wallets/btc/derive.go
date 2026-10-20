@@ -11,6 +11,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/ethereum/go-ethereum/crypto/secp256k1"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
 )
 
 // masterHMACKey is the HMAC key BIP-32 derives a master key with.
@@ -99,6 +100,10 @@ func publicKey(key *btcec.ModNScalar) ([]byte, error) {
 
 // walletKey derives the extended private key at m/87'/coin'.
 func walletKey(seed []byte, params *chaincfg.Params) (extendedPrivateKey, error) {
+	coinType, err := account.CoinTypeFor(params)
+	if err != nil {
+		return extendedPrivateKey{}, err
+	}
 	master, err := newMaster(seed)
 	if err != nil {
 		return extendedPrivateKey{}, fmt.Errorf("deriving master key: %w", err)
@@ -109,9 +114,9 @@ func walletKey(seed []byte, params *chaincfg.Params) (extendedPrivateKey, error)
 		return extendedPrivateKey{}, fmt.Errorf("deriving purpose %d': %w", Purpose, err)
 	}
 	defer purpose.zero()
-	coin, err := purpose.child(hdkeychain.HardenedKeyStart + coinType(params))
+	coin, err := purpose.child(hdkeychain.HardenedKeyStart + coinType)
 	if err != nil {
-		return extendedPrivateKey{}, fmt.Errorf("deriving coin type %d': %w", coinType(params), err)
+		return extendedPrivateKey{}, fmt.Errorf("deriving coin type %d': %w", coinType, err)
 	}
 	return coin, nil
 }

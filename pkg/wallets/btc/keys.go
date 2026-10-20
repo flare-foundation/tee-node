@@ -17,6 +17,7 @@ import (
 	"github.com/btcsuite/btcd/btcutil"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
 )
 
 // Purpose is the BIP-87 purpose index.
@@ -24,28 +25,6 @@ const Purpose = 87
 
 // seedLen is the length of a new BIP-32 seed in bytes.
 const seedLen = 32
-
-// coinType returns the SLIP-44 coin type for the parameters: 0 for mainnet, 1
-// for test networks.
-func coinType(params *chaincfg.Params) uint32 {
-	if params.Name == chaincfg.MainNetParams.Name {
-		return 0
-	}
-	return 1
-}
-
-// paramsForVersion returns the parameters for extended public key version
-// bytes: mainnet for xpub, TestNet3 for tpub.
-func paramsForVersion(version []byte) (*chaincfg.Params, error) {
-	switch {
-	case bytes.Equal(version, chaincfg.MainNetParams.HDPublicKeyID[:]):
-		return &chaincfg.MainNetParams, nil
-	case bytes.Equal(version, chaincfg.TestNet3Params.HDPublicKeyID[:]):
-		return &chaincfg.TestNet3Params, nil
-	default:
-		return nil, fmt.Errorf("extended key version %x is neither xpub nor tpub", version)
-	}
-}
 
 // GenerateSeed returns a new random BIP-32 seed.
 func GenerateSeed() ([]byte, error) {
@@ -59,6 +38,10 @@ func GenerateSeed() ([]byte, error) {
 // PubKey returns the wallet's published key: the Base58Check extended
 // public key at m/87'/coin'.
 func PubKey(seed []byte, params *chaincfg.Params) (string, error) {
+	coinType, err := account.CoinTypeFor(params)
+	if err != nil {
+		return "", err
+	}
 	master, err := newMaster(seed)
 	if err != nil {
 		return "", fmt.Errorf("deriving master key: %w", err)
@@ -69,10 +52,10 @@ func PubKey(seed []byte, params *chaincfg.Params) (string, error) {
 		return "", fmt.Errorf("deriving purpose %d': %w", Purpose, err)
 	}
 	defer purpose.zero()
-	coinIndex := hdkeychain.HardenedKeyStart + coinType(params)
+	coinIndex := hdkeychain.HardenedKeyStart + coinType
 	coin, err := purpose.child(coinIndex)
 	if err != nil {
-		return "", fmt.Errorf("deriving coin type %d': %w", coinType(params), err)
+		return "", fmt.Errorf("deriving coin type %d': %w", coinType, err)
 	}
 	defer coin.zero()
 
@@ -106,13 +89,16 @@ func parseExtendedPublicKey(b []byte) (*hdkeychain.ExtendedKey, error) {
 	if k.IsPrivate() {
 		return nil, errors.New("extended key is private, not public")
 	}
-	params, err := paramsForVersion(k.Version())
+	if k.Depth() != 2 || k.ChildIndex() < hdkeychain.HardenedKeyStart {
+		return nil, fmt.Errorf("extended key is not published at m/%d'/coin'", Purpose)
+	}
+	coin := k.ChildIndex() - hdkeychain.HardenedKeyStart
+	params, err := account.KeyParamsForCoinType(coin)
 	if err != nil {
 		return nil, err
 	}
-	coin := coinType(params)
-	if k.Depth() != 2 || k.ChildIndex() != hdkeychain.HardenedKeyStart+coin {
-		return nil, fmt.Errorf("extended key is not published at m/%d'/%d'", Purpose, coin)
+	if !bytes.Equal(k.Version(), params.HDPublicKeyID[:]) {
+		return nil, fmt.Errorf("extended key version %x does not match coin %d'", k.Version(), coin)
 	}
 	return k, nil
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 	"github.com/flare-foundation/go-flare-common/pkg/abicoder"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
 	csigning "github.com/flare-foundation/go-flare-common/pkg/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
@@ -42,14 +43,14 @@ var TestBTCType = utils.ToHash("testBTC")
 
 var BTCKeyTypes = []common.Hash{BTCType, TestBTCType}
 
-// BTCKeyParams returns the chain parameters for a Bitcoin key type: mainnet for
-// BTCType and TestNet3 for TestBTCType. Other key types are rejected.
+// BTCKeyParams returns the key parameters of a Bitcoin key type's coin: coin 0
+// for BTCType and coin 1 for TestBTCType. Other key types are rejected.
 func BTCKeyParams(keyType common.Hash) (*chaincfg.Params, error) {
 	switch keyType {
 	case BTCType:
-		return &chaincfg.MainNetParams, nil
+		return account.KeyParamsForCoinType(account.CoinTypeBitcoin)
 	case TestBTCType:
-		return &chaincfg.TestNet3Params, nil
+		return account.KeyParamsForCoinType(account.CoinTypeTestnet)
 	default:
 		return nil, fmt.Errorf("key type %q is not a Bitcoin key type (want BTC or testBTC)", hashName(keyType))
 	}

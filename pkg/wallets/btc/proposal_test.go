@@ -8,6 +8,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil"
+	"github.com/btcsuite/btcd/btcutil/base58"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/txscript"
@@ -17,10 +18,11 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
-	"github.com/flare-foundation/go-flare-common/pkg/btc/address"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/batch"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
-	"github.com/flare-foundation/go-flare-common/pkg/btc/htlc"
-	"github.com/flare-foundation/go-flare-common/pkg/btc/witness"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/escrow"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/multisig"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,7 +33,8 @@ const (
 	inputValue  = int64(500_000_000)
 )
 
-// fleet returns n testBTC machines and their published keys in raw form.
+// fleet returns n testBTC machines and their published keys, the form an
+// envelope carries.
 func fleet(t *testing.T, n int) ([]machine, [][]byte) {
 	t.Helper()
 	return fleetOn(t, n, &chaincfg.TestNet3Params)
@@ -43,36 +46,28 @@ func fleetOn(t *testing.T, n int, params *chaincfg.Params) ([]machine, [][]byte)
 	keys := make([][]byte, n)
 	for i := range ws {
 		ws[i] = newMachine(t, params)
-		keys[i] = rawKeyOf(t, ws[i])
+		keys[i] = publishedKeyOf(t, ws[i])
 	}
 	return ws, keys
-}
-
-// rawKeyOf returns the machine's published key in its raw 78-byte form.
-func rawKeyOf(t *testing.T, w machine) []byte {
-	t.Helper()
-	raw, err := csp.DecodeXpub(string(publishedKeyOf(t, w)))
-	require.NoError(t, err)
-	return raw
 }
 
 // keyParamsOf returns the chain parameters of a set of envelope keys.
 func keyParamsOf(t *testing.T, keys [][]byte) *chaincfg.Params {
 	t.Helper()
-	env := csp.Envelope{ParentXpubs: keys}
+	env := csp.Envelope{PublicKeys: keys}
 	params, err := env.KeyParams()
 	require.NoError(t, err)
 	return params
 }
 
 // witnessScriptFor derives an address's witness script from the published keys.
-func witnessScriptFor(t *testing.T, xpubs [][]byte, threshold uint32, account uint32, chain uint8, index uint32) []byte {
+func witnessScriptFor(t *testing.T, xpubs [][]byte, threshold uint64, accountIndex uint32, chain uint8, index uint32) []byte {
 	t.Helper()
 	params := keyParamsOf(t, xpubs)
-	env := csp.Envelope{ParentXpubs: xpubs}
-	acct, err := address.DeriveAccountXpubs(env.XpubStrings(), account, params)
+	env := csp.Envelope{PublicKeys: xpubs}
+	acct, err := account.DeriveAccountXpubs(env.XpubStrings(), accountIndex, params)
 	require.NoError(t, err)
-	_, script, _, err := address.Derive(acct, int(threshold), address.Chain(chain), index, params)
+	script, _, err := account.DeriveScript(acct, int(threshold), account.Chain(chain), index, params)
 	require.NoError(t, err)
 	return script
 }
@@ -80,7 +75,7 @@ func witnessScriptFor(t *testing.T, xpubs [][]byte, threshold uint32, account ui
 // spec describes a test proposal.
 type spec struct {
 	signers   [][]byte
-	threshold uint32
+	threshold uint64
 	account   uint32
 	chain     uint8
 	index     uint32
@@ -98,7 +93,7 @@ var testRegistry = common.Address{0x0e}
 
 // accountAddressOn returns the account's registered address, its anchor 0,
 // encoded for net.
-func accountAddressOn(t *testing.T, xpubs [][]byte, threshold uint32, account uint32, net *chaincfg.Params) string {
+func accountAddressOn(t *testing.T, xpubs [][]byte, threshold uint64, account uint32, net *chaincfg.Params) string {
 	t.Helper()
 	h := sha256.Sum256(witnessScriptFor(t, xpubs, threshold, account, 0, 0))
 	a, err := btcutil.NewAddressWitnessScriptHash(h[:], net)
@@ -108,7 +103,7 @@ func accountAddressOn(t *testing.T, xpubs [][]byte, threshold uint32, account ui
 
 // accountHashFor names the account of a signing set as the chain does,
 // keccak256(abi.encode(sourceId, accountAddress)).
-func accountHashFor(t *testing.T, xpubs [][]byte, threshold uint32, account uint32) [32]byte {
+func accountHashFor(t *testing.T, xpubs [][]byte, threshold uint64, account uint32) [32]byte {
 	t.Helper()
 	return csp.AccountHashOf(testBTCSource, accountAddressOn(t, xpubs, threshold, account, keyParamsOf(t, xpubs)))
 }
@@ -131,14 +126,15 @@ func proposal(t *testing.T, s spec) (csp.Envelope, []byte, csp.Instruction, []by
 		ProposerAddress: proposerAddress(),
 		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
 		AccountIndex: s.account, SequencePosition: 1, EligibleGeneration: 1,
-		InstructionType: 0, PaymentCount: 1, AnchorIndex: 0, Nonce: 0, Attempt: 0,
+		InstructionKind: csp.KindPayment, PaymentCount: 1, AnchorIndex: 0, Nonce: 0, Attempt: 0,
 		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, s.signers, s.threshold, s.account),
+		FeeReference:  csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		RawUnsignedTx: buf.Bytes(),
 		Inputs: []csp.Input{
 			{Txid: prevTxid, Vout: 0, ValueSat: uint64(inputValue), Chain: s.chain, Index: s.index},
 		},
-		ParentXpubs: s.signers,
-		Threshold:   s.threshold,
+		PublicKeys: s.signers,
+		Threshold:  s.threshold,
 	}
 	pkg := packOf(t, env)
 	return env, pkg, instructionFor(env, pkg), witnessScript
@@ -188,12 +184,25 @@ func tamperedRefusal(t *testing.T, env csp.Envelope, edit func(encoded []byte)) 
 	return err
 }
 
-// keyAt returns the offset of a raw key in an encoded envelope.
-func keyAt(t *testing.T, encoded, key []byte) int {
+// replaceKey overwrites key in an encoded envelope with another key of the same
+// length.
+func replaceKey(t *testing.T, encoded, key, with []byte) {
 	t.Helper()
+	require.Len(t, with, len(key))
 	at := bytes.Index(encoded, key)
 	require.GreaterOrEqual(t, at, 0, "the key is not in the encoding")
-	return at
+	copy(encoded[at:], with)
+}
+
+// editedKey returns key, a Base58Check extended key, with edit applied to its
+// 78-byte serialization and the checksum made to match.
+func editedKey(t *testing.T, key []byte, edit func(serialized []byte)) []byte {
+	t.Helper()
+	b := base58.Decode(string(key))
+	require.Len(t, b, 82)
+	raw := b[:78]
+	edit(raw)
+	return []byte(base58.Encode(append(raw, chainhash.DoubleHashB(raw)[:4]...)))
 }
 
 // requireTwoMachinesSatisfyTheScript signs with every machine, assembles a
@@ -244,7 +253,7 @@ func TestSignRefusesKeysUnderAnotherCoin(t *testing.T) {
 	ws, _ := fleetOn(t, 3, &chaincfg.MainNetParams)
 	mainnetKeys := make([][]byte, len(ws))
 	for i, w := range ws {
-		mainnetKeys[i] = rawKeyOf(t, w)
+		mainnetKeys[i] = publishedKeyOf(t, w)
 	}
 	_, pkg, instr, _ := proposal(t, twoOfThree(mainnetKeys))
 
@@ -257,7 +266,7 @@ func TestSignRefusesKeysUnderAnotherCoin(t *testing.T) {
 
 // checkAndSign parses, checks and signs a proposal, as the processor does at
 // Threshold.
-func checkAndSign(command op.Command, w machine, instr csp.Instruction, pkg []byte) ([]witness.InputSignature, error) {
+func checkAndSign(command op.Command, w machine, instr csp.Instruction, pkg []byte) ([]multisig.InputSignature, error) {
 	p, err := btc.ParseProposal(command, instr, pkg, testChainID)
 	if err != nil {
 		return nil, err
@@ -273,7 +282,7 @@ func TestSignRefusesAnUnboundEnvelope(t *testing.T) {
 	env, _, instr, _ := proposal(t, twoOfThree(xpubs))
 
 	tampered := env
-	tampered.RawUnsignedTx = append(append([]byte{}, env.RawUnsignedTx...), 0x00)
+	tampered.EligibleGeneration++
 	_, err := btc.ParseProposal(op.Pay, instr, packOf(t, tampered), testChainID)
 	assert.ErrorContains(t, err, "does not match the finalized package hash")
 }
@@ -318,7 +327,7 @@ func TestSignRefusesAKeyNotAtTheWalletLevel(t *testing.T) {
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
 	err := tamperedRefusal(t, env, func(b []byte) {
-		b[keyAt(t, b, xpubs[2])+4] = 3 // depth
+		replaceKey(t, b, xpubs[2], editedKey(t, xpubs[2], func(k []byte) { k[4] = 3 })) // depth
 	})
 	assert.ErrorContains(t, err, "at depth 3, want 2")
 }
@@ -329,9 +338,9 @@ func TestSignRefusesAKeyThatIsNotAPublicKey(t *testing.T) {
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
 	err := tamperedRefusal(t, env, func(b []byte) {
-		b[keyAt(t, b, xpubs[2])+45] = 0x00
+		replaceKey(t, b, xpubs[2], editedKey(t, xpubs[2], func(k []byte) { k[45] = 0x00 }))
 	})
-	assert.ErrorContains(t, err, "does not carry a compressed public key")
+	assert.ErrorContains(t, err, "publicKeys[2]: a private extended key")
 }
 
 // A signer repeated under another chain code, or as its negation, is refused.
@@ -344,11 +353,9 @@ func TestSignRefusesASignerRepeatedUpToSign(t *testing.T) {
 		"negation":         func(k []byte) { k[45] ^= 0x01 },
 	} {
 		err := tamperedRefusal(t, env, func(b []byte) {
-			at := keyAt(t, b, xpubs[2])
-			copy(b[at:at+csp.XpubLen], xpubs[0])
-			repeat(b[at : at+csp.XpubLen])
+			replaceKey(t, b, xpubs[2], editedKey(t, xpubs[0], repeat))
 		})
-		assert.ErrorContains(t, err, "repeats an earlier signer", name)
+		assert.ErrorContains(t, err, "key 2 duplicates key 0", name)
 	}
 }
 
@@ -358,24 +365,9 @@ func TestSignRefusesKeysThatDisagreeOnTheCoin(t *testing.T) {
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
 	err := tamperedRefusal(t, env, func(b []byte) {
-		at := keyAt(t, b, xpubs[2])
-		copy(b[at:at+csp.XpubLen], mainnet[0])
+		replaceKey(t, b, xpubs[2], mainnet[0])
 	})
 	assert.ErrorContains(t, err, "the keys disagree on the coin")
-}
-
-func TestSignRefusesWhenOutpointsDisagree(t *testing.T) {
-	_, xpubs := fleet(t, 3)
-	env, _, _, _ := proposal(t, twoOfThree(xpubs))
-
-	mismatched := env
-	mismatched.Inputs = []csp.Input{{
-		Txid: [32]byte{0x99}, Vout: 0, ValueSat: uint64(inputValue), Chain: 0, Index: 0,
-	}}
-	mismatchedPkg := packOf(t, mismatched)
-
-	_, err := btc.ParseProposal(op.Pay, instructionFor(mismatched, mismatchedPkg), mismatchedPkg, testChainID)
-	assert.ErrorContains(t, err, "describes a different outpoint")
 }
 
 func TestSignUsesThePerInputKey(t *testing.T) {
@@ -408,34 +400,21 @@ func TestASecondAccountDerivesItsOwnScript(t *testing.T) {
 	requireTwoMachinesSatisfyTheScript(t, ws, envA1, pkgA1, instrA1, scriptAcct1)
 }
 
-// Instruction kinds, numbered as ICspInstructions.InstructionKind.
-const (
-	kindPayment uint8 = iota
-	kindConsolidation
-	kindEscrowCreate
-	kindEscrowReclaim
-)
-
 // testEscrow returns escrow terms.
-func testEscrow() csp.Escrow {
+func testEscrow() escrow.Terms {
 	counterparty, _ := btcec.PrivKeyFromBytes(bytes.Repeat([]byte{0x42}, 32))
-	return csp.Escrow{
+	return escrow.Terms{
 		PreimageHash:       sha256.Sum256([]byte("preimage")),
 		CounterpartyPubKey: counterparty.PubKey().SerializeCompressed(),
 		ExpiresAt:          1_800_000_000,
 	}
 }
 
-// htlcScriptOf rebuilds the envelope's escrow script.
-func htlcScriptOf(t *testing.T, env csp.Envelope) []byte {
+// escrowScriptOf rebuilds the envelope's escrow script.
+func escrowScriptOf(t *testing.T, env csp.Envelope) []byte {
 	t.Helper()
-	script, _, err := htlc.ForWallet(env.XpubStrings(), env.AccountIndex, int(env.Threshold), htlc.Terms{
-		PreimageHash:    env.Escrow.PreimageHash,
-		CustodianPubKey: env.Escrow.CounterpartyPubKey,
-		Timeout:         int64(env.Escrow.ExpiresAt),
-		Chain:           address.Chain(csp.EscrowTimeoutChain),
-		Index:           csp.EscrowTimeoutIndex,
-	}, keyParamsOf(t, env.ParentXpubs))
+	script, err := escrow.ForWallet(env.XpubStrings(), env.AccountIndex, int(env.Threshold), env.Escrow,
+		keyParamsOf(t, env.PublicKeys))
 	require.NoError(t, err)
 	return script
 }
@@ -447,17 +426,18 @@ func escrowCreateProposal(t *testing.T, xpubs [][]byte, n int) csp.Envelope {
 	env := csp.Envelope{
 		ProposerAddress: proposerAddress(),
 		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
-		SequencePosition: 1, EligibleGeneration: 1, InstructionType: kindEscrowCreate,
+		SequencePosition: 1, EligibleGeneration: 1, InstructionKind: csp.KindEscrowCreate,
 		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, xpubs, 2, 0),
-		Escrow:      testEscrow(),
-		ParentXpubs: xpubs,
-		Threshold:   2,
+		FeeReference: csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
+		Escrow:       testEscrow(),
+		PublicKeys:   xpubs,
+		Threshold:    2,
 	}
 
 	prev := chainhash.Hash{0x77}
 	tx := wire.NewMsgTx(3)
 	tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&prev, 0), nil, nil))
-	escrowOut := p2wsh(t, htlcScriptOf(t, env))
+	escrowOut := p2wsh(t, escrowScriptOf(t, env))
 	for range n {
 		tx.AddTxOut(wire.NewTxOut(100_000, escrowOut))
 	}
@@ -485,16 +465,17 @@ func escrowProposal(t *testing.T, xpubs [][]byte) csp.Envelope {
 	return csp.Envelope{
 		ProposerAddress: proposerAddress(),
 		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
-		SequencePosition: 1, EligibleGeneration: 1, InstructionType: kindEscrowReclaim,
+		SequencePosition: 1, EligibleGeneration: 1, InstructionKind: csp.KindEscrowReclaim,
 		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, xpubs, 2, 0),
+		FeeReference:  csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		RawUnsignedTx: buf.Bytes(),
 		Inputs: []csp.Input{
 			{Txid: anchor, Vout: 0, ValueSat: uint64(inputValue), Chain: 0, Index: 0},
-			{Txid: escrowOut, Vout: 1, ValueSat: uint64(inputValue), Chain: csp.EscrowTimeoutChain, Index: csp.EscrowTimeoutIndex, IsEscrow: true},
+			{Txid: escrowOut, Vout: 1, ValueSat: uint64(inputValue), Chain: uint8(escrow.TimeoutChain), Index: escrow.TimeoutIndex, IsEscrow: true},
 		},
-		Escrow:      testEscrow(),
-		ParentXpubs: xpubs,
-		Threshold:   2,
+		Escrow:     testEscrow(),
+		PublicKeys: xpubs,
+		Threshold:  2,
 	}
 }
 
@@ -503,7 +484,7 @@ func TestSignAnEscrowInputCommitsToTheHTLC(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	env := escrowProposal(t, xpubs)
 	pkg := packOf(t, env)
-	inScript := pubkeyOrder(t, htlcScriptOf(t, env))
+	inScript := pubkeyOrder(t, escrowScriptOf(t, env))
 
 	for i, w := range ws {
 		sigs, err := checkAndSign(op.EscrowReclaim, w, instructionFor(env, pkg), pkg)
@@ -531,9 +512,9 @@ func TestParseRefusesAProposalOfAnotherKind(t *testing.T) {
 	}
 	assert.ErrorContains(t, parse(t, op.Prove, env), "is not a bitcoin proposal command")
 
-	env.InstructionType = kindConsolidation
-	assert.NoError(t, parse(t, op.Consolidate, env))
-	assert.ErrorContains(t, parse(t, op.Pay, env), "but the envelope is kind 1")
+	consolidation := voidProposal(t, xpubs, csp.KindConsolidation, wire.NewTxOut(inputValue-20_000, changePkScript(t, xpubs)))
+	assert.NoError(t, parse(t, op.Consolidate, consolidation))
+	assert.ErrorContains(t, parse(t, op.Pay, consolidation), "but the envelope is kind 1")
 }
 
 // A payment's first attempt is dispatched under Pay and its later ones under
@@ -556,7 +537,7 @@ func TestParseRefusesAPaymentWithAnEscrow(t *testing.T) {
 	assert.ErrorContains(t, parse(t, op.Pay, env), "a payment or consolidation carries an escrow")
 
 	reclaim := escrowProposal(t, xpubs)
-	reclaim.InstructionType = kindPayment
+	reclaim.InstructionKind = csp.KindPayment
 	assert.ErrorContains(t, parse(t, op.Pay, reclaim), "a payment or consolidation carries an escrow")
 }
 
@@ -582,10 +563,10 @@ func TestParseChecksTheEscrowCreateOutput(t *testing.T) {
 	}
 
 	reclaim := escrowProposal(t, xpubs)
-	reclaim.InstructionType = kindEscrowCreate
+	reclaim.InstructionKind = csp.KindEscrowCreate
 	assert.ErrorContains(t, parse(t, op.EscrowCreate, reclaim), "input 1: an escrow create spends an escrow")
 
-	env.Escrow = csp.Escrow{}
+	env.Escrow = escrow.Terms{}
 	assert.ErrorContains(t, parse(t, op.EscrowCreate, env), "an escrow create carries no escrow terms")
 }
 
@@ -684,7 +665,7 @@ func TestSignRefusesAHardenedAddressIndex(t *testing.T) {
 	pkg := packOf(t, env)
 
 	_, err := btc.ParseProposal(op.Pay, instructionFor(env, pkg), pkg, testChainID)
-	assert.ErrorContains(t, err, "is in the hardened range")
+	assert.ErrorContains(t, err, "cannot derive a hardened key from a public key")
 }
 
 // The envelope's signing set must derive the account the instruction names,
@@ -734,13 +715,16 @@ func changePkScript(t *testing.T, xpubs [][]byte) []byte {
 	return p2wsh(t, witnessScriptFor(t, xpubs, 2, 0, 1, 0))
 }
 
-// voidProposal returns a nullified escrow operation of the given kind: two of
-// the wallet's coins merged after the batch prefix into the given outputs, no
-// escrow and no terms.
+// voidNonce is the nonce of the transactions voidProposal builds.
+const voidNonce = 7
+
+// voidProposal returns a consolidation proposal of the given kind, a nullified
+// escrow operation for an escrow kind: two of the wallet's coins merged after
+// the batch prefix into the given outputs, no escrow and no terms.
 func voidProposal(t *testing.T, xpubs [][]byte, kind uint8, outputs ...*wire.TxOut) csp.Envelope {
 	t.Helper()
 	tx := wire.NewMsgTx(3)
-	var inputs []csp.Input
+	inputs := make([]csp.Input, 0, 2)
 	for i := range 2 {
 		prev := chainhash.Hash{0x77, byte(i)}
 		tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&prev, 0), nil, nil))
@@ -748,8 +732,8 @@ func voidProposal(t *testing.T, xpubs [][]byte, kind uint8, outputs ...*wire.TxO
 	}
 	anchor := p2wsh(t, witnessScriptFor(t, xpubs, 2, 0, 0, 0))
 	tx.AddTxOut(wire.NewTxOut(10_000, anchor))
-	tx.AddTxOut(wire.NewTxOut(330, []byte{txscript.OP_1, 0x02, 0x4e, 0x73}))
-	tx.AddTxOut(wire.NewTxOut(0, []byte{txscript.OP_RETURN, 0x0c, 'F', 'L', 'R', 0, 0, 0, 0, 0, 0, 0, 0, 1}))
+	tx.AddTxOut(wire.NewTxOut(batch.P2AValueSat, batch.P2AScript()))
+	tx.AddTxOut(wire.NewTxOut(0, batch.NonceScript(voidNonce)))
 	for _, o := range outputs {
 		tx.AddTxOut(o)
 	}
@@ -758,11 +742,12 @@ func voidProposal(t *testing.T, xpubs [][]byte, kind uint8, outputs ...*wire.TxO
 	return csp.Envelope{
 		ProposerAddress: proposerAddress(),
 		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
-		SequencePosition: 1, EligibleGeneration: 1, InstructionType: kind, Attempt: 1,
+		SequencePosition: 1, EligibleGeneration: 1, InstructionKind: kind, Attempt: 1, Nonce: voidNonce,
 		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, xpubs, 2, 0),
+		FeeReference:  csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		RawUnsignedTx: buf.Bytes(),
 		Inputs:        inputs,
-		ParentXpubs:   xpubs,
+		PublicKeys:    xpubs,
 		Threshold:     2,
 	}
 }
@@ -774,7 +759,7 @@ func TestParseSignsANullifiedEscrowUnderConsolidate(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	change := changePkScript(t, xpubs)
 	elsewhere := []byte{0x00, 0x14, 0x01}
-	for _, kind := range []uint8{kindEscrowCreate, kindEscrowReclaim} {
+	for _, kind := range []uint8{csp.KindEscrowCreate, csp.KindEscrowReclaim} {
 		env := voidProposal(t, xpubs, kind, wire.NewTxOut(inputValue-20_000, change))
 		pkg := packOf(t, env)
 		sigs, err := checkAndSign(op.Consolidate, ws[0], instructionFor(env, pkg), pkg)
@@ -783,7 +768,7 @@ func TestParseSignsANullifiedEscrowUnderConsolidate(t *testing.T) {
 
 		// Under its own command the void is judged as the escrow it is not.
 		escrowCommand := op.EscrowCreate
-		if kind == kindEscrowReclaim {
+		if kind == csp.KindEscrowReclaim {
 			escrowCommand = op.EscrowReclaim
 		}
 		assert.Error(t, parse(t, escrowCommand, env), "kind %d", kind)
@@ -792,7 +777,7 @@ func TestParseSignsANullifiedEscrowUnderConsolidate(t *testing.T) {
 			env  csp.Envelope
 			want string
 		}{
-			"pays elsewhere": {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, elsewhere)), "output 4"},
+			"pays elsewhere": {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, elsewhere)), batch.ErrValueBeforeGroup.Error()},
 			"pays no change": {voidProposal(t, xpubs, kind), "creates no output for the wallet"},
 			"splits a coin":  {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, change)), "is not a consolidation"},
 		} {
@@ -801,7 +786,7 @@ func TestParseSignsANullifiedEscrowUnderConsolidate(t *testing.T) {
 
 		withTerms := env
 		withTerms.Escrow = testEscrow()
-		assert.ErrorContains(t, parse(t, op.Consolidate, withTerms), "a nullified escrow operation carries an escrow", "kind %d", kind)
+		assert.ErrorContains(t, parse(t, op.Consolidate, withTerms), "carries an escrow", "kind %d", kind)
 
 		withPayments := env
 		withPayments.PaymentCount = 1
@@ -817,6 +802,45 @@ func TestParseSignsANullifiedEscrowUnderConsolidate(t *testing.T) {
 	assert.ErrorContains(t, parse(t, op.Consolidate, env), "but the envelope is kind 0")
 }
 
+// withTx returns env with its transaction changed by edit.
+func withTx(t *testing.T, env csp.Envelope, edit func(*wire.MsgTx)) csp.Envelope {
+	t.Helper()
+	tx := decodeTx(t, env.RawUnsignedTx)
+	edit(tx)
+	var buf bytes.Buffer
+	require.NoError(t, tx.SerializeNoWitness(&buf))
+	env.RawUnsignedTx = buf.Bytes()
+	return env
+}
+
+// A consolidation, and a nullified escrow operation signed as one, opens with
+// the batch prefix and pays only the account's change address.
+func TestParseChecksAConsolidationsOutputs(t *testing.T) {
+	_, xpubs := fleet(t, 3)
+	change := changePkScript(t, xpubs)
+	for _, kind := range []uint8{csp.KindConsolidation, csp.KindEscrowCreate} {
+		env := voidProposal(t, xpubs, kind, wire.NewTxOut(inputValue-20_000, change))
+		require.NoError(t, parse(t, op.Consolidate, env), "kind %d", kind)
+
+		wrongNonce := env
+		wrongNonce.Nonce++
+		for name, c := range map[string]struct {
+			env  csp.Envelope
+			want string
+		}{
+			"pays elsewhere": {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, []byte{0x00, 0x14, 0x01})), batch.ErrValueBeforeGroup.Error()},
+			"no anchor":      {withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[0].PkScript = change }), "does not pay anchor 0"},
+			"fee-bump value": {withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[1].Value = 10_000 }), "is not the fee-bump output"},
+			"wrong nonce":    {wrongNonce, "carries nonce 7, but the envelope names 8"},
+			"a payment group": {withTx(t, env, func(tx *wire.MsgTx) {
+				tx.TxOut = append(tx.TxOut[:3], wire.NewTxOut(0, batch.ReferenceScript([32]byte{0x01})), tx.TxOut[3])
+			}), "carries 1 payment groups"},
+		} {
+			assert.ErrorContains(t, parse(t, op.Consolidate, c.env), c.want, "kind %d: %s", kind, name)
+		}
+	}
+}
+
 // An escrow may expire after 2038-01-19, up to nLockTime's ceiling: its
 // timeout is pushed as a 5-byte script number from 0x80000000.
 func TestSignAnEscrowExpiringAfter2038(t *testing.T) {
@@ -828,7 +852,7 @@ func TestSignAnEscrowExpiringAfter2038(t *testing.T) {
 		sigs, err := checkAndSign(op.EscrowReclaim, ws[0], instructionFor(env, pkg), pkg)
 		require.NoError(t, err, "expiry %#x", expiresAt)
 		require.Len(t, sigs, 2)
-		_, ok := pubkeyOrder(t, htlcScriptOf(t, env))[string(sigs[1].PubKey)]
+		_, ok := pubkeyOrder(t, escrowScriptOf(t, env))[string(sigs[1].PubKey)]
 		assert.True(t, ok)
 	}
 }

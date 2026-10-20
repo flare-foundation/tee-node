@@ -24,8 +24,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/flare-foundation/go-flare-common/pkg/btc/address"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
+	btcutils "github.com/flare-foundation/go-flare-common/pkg/btc/utils"
 	"github.com/flare-foundation/go-flare-common/pkg/random"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
@@ -352,14 +353,16 @@ func StartMockSignServer(t *testing.T, actionResponseChan chan *types.ActionResu
 // as the chain does: keccak256(abi.encode(sourceID, accountAddress)), where the
 // account address is the set's anchor 0 (the P2WSH multisig at external index
 // 0), encoded for the keys' network.
-func BTCAccountHash(t *testing.T, sourceID [32]byte, signers [][]byte, threshold uint32) [32]byte {
+func BTCAccountHash(t *testing.T, sourceID [32]byte, signers [][]byte, threshold uint64) [32]byte {
 	t.Helper()
-	env := csp.Envelope{ParentXpubs: signers}
+	env := csp.Envelope{PublicKeys: signers}
 	params, err := env.KeyParams()
 	require.NoError(t, err)
-	acct, err := address.DeriveAccountXpubs(env.XpubStrings(), 0, params)
+	acct, err := account.DeriveAccountXpubs(env.XpubStrings(), 0, params)
 	require.NoError(t, err)
-	addr, _, _, err := address.Derive(acct, int(threshold), address.External, 0, params)
+	script, _, err := account.DeriveScript(acct, int(threshold), account.External, 0, params)
+	require.NoError(t, err)
+	addr, err := btcutils.P2WSHAddress(script, params)
 	require.NoError(t, err)
 	return csp.AccountHashOf(sourceID, addr.EncodeAddress())
 }

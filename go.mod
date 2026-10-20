@@ -122,3 +122,5 @@ require (
 	gorm.io/driver/mysql v1.6.0 // indirect
 	gorm.io/gorm v1.31.0 // indirect
 )
+
+replace github.com/flare-foundation/go-flare-common => /Users/tilenmarc/git/libs/go-flare-common

@@ -5,6 +5,7 @@ import (
 
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,9 +31,11 @@ func TestDerivationMatchesHDKeychain(t *testing.T) {
 
 			ref, err := hdkeychain.NewMaster(seed, params)
 			require.NoError(t, err)
+			coinType, err := account.CoinTypeFor(params)
+			require.NoError(t, err)
 			path := []uint32{
 				hdkeychain.HardenedKeyStart + Purpose,
-				hdkeychain.HardenedKeyStart + coinType(params),
+				hdkeychain.HardenedKeyStart + coinType,
 				c.account, uint32(c.chain), c.index,
 			}
 			for _, i := range path {

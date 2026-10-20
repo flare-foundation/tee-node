@@ -167,7 +167,7 @@ func TestParsePubKeyRejectsAnotherForm(t *testing.T) {
 	deeper, err := parsed(t, publishedKeyOf(t, m)).Derive(0)
 	require.NoError(t, err)
 	_, err = btc.ParsePubKey([]byte(deeper.String()))
-	assert.ErrorContains(t, err, "not published at m/87'/1'")
+	assert.ErrorContains(t, err, "not published at m/87'/coin'")
 }
 
 func TestCheckPublishedKey(t *testing.T) {
@@ -188,7 +188,7 @@ func TestCheckPublishedKey(t *testing.T) {
 	mainnet := parsed(t, publishedKeyOf(t, newMachine(t, &chaincfg.MainNetParams)))
 	asTpub, err := mainnet.CloneWithVersion(chaincfg.TestNet3Params.HDPublicKeyID[:])
 	require.NoError(t, err)
-	assert.ErrorContains(t, btc.CheckPubKey([]byte(asTpub.String())), "not published at m/87'/1'")
+	assert.ErrorContains(t, btc.CheckPubKey([]byte(asTpub.String())), "does not match coin 0'")
 }
 
 func TestDerivationIsDeterministicAndPathSensitive(t *testing.T) {
