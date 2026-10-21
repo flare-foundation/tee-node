@@ -93,7 +93,7 @@ func TestVerifyDoubleSHA256Secp256k1ECDSARejectsTheWrongKeyMessageOrForm(t *test
 	// Only the published key is accepted, not its bare point.
 	pk, err := btc.ParsePubKey(published)
 	require.NoError(t, err)
-	require.ErrorContains(t, verifyDoubleSHA256Secp256k1ECDSA(msg, sig, teetypes.PubKeyToBytes(pk)), "Base58Check")
+	require.ErrorContains(t, verifyDoubleSHA256Secp256k1ECDSA(msg, sig, teetypes.PubKeyToBytes(pk)), "78-byte")
 }
 
 func TestVerifyRejectsHighSSignature(t *testing.T) {

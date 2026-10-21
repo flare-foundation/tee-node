@@ -708,7 +708,7 @@ func TestBitcoinWalletDispatchesToBTC(t *testing.T) {
 		require.NoError(t, err)
 		want, err := btc.PubKey(w.PrivateKey, params)
 		require.NoError(t, err)
-		require.Equal(t, want, string(pub))
+		require.Equal(t, want, pub)
 
 		msg := []byte("backup split")
 		sig, err := w.Sign(msg)

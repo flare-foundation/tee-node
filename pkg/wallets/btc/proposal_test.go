@@ -8,7 +8,6 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcutil"
-	"github.com/btcsuite/btcd/btcutil/base58"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/btcsuite/btcd/txscript"
@@ -65,7 +64,7 @@ func witnessScriptFor(t *testing.T, xpubs [][]byte, threshold uint64, accountInd
 	t.Helper()
 	params := keyParamsOf(t, xpubs)
 	env := csp.Envelope{PublicKeys: xpubs}
-	acct, err := account.DeriveAccountXpubs(env.XpubStrings(), accountIndex, params)
+	acct, err := account.DeriveAccountXpubs(env.PublicKeys, accountIndex, params)
 	require.NoError(t, err)
 	script, _, err := account.DeriveScript(acct, int(threshold), account.Chain(chain), index, params)
 	require.NoError(t, err)
@@ -194,15 +193,12 @@ func replaceKey(t *testing.T, encoded, key, with []byte) {
 	copy(encoded[at:], with)
 }
 
-// editedKey returns key, a Base58Check extended key, with edit applied to its
-// 78-byte serialization and the checksum made to match.
-func editedKey(t *testing.T, key []byte, edit func(serialized []byte)) []byte {
-	t.Helper()
-	b := base58.Decode(string(key))
-	require.Len(t, b, 82)
-	raw := b[:78]
-	edit(raw)
-	return []byte(base58.Encode(append(raw, chainhash.DoubleHashB(raw)[:4]...)))
+// editedKey returns a copy of key, a serialized extended key, with edit
+// applied.
+func editedKey(key []byte, edit func(serialized []byte)) []byte {
+	out := bytes.Clone(key)
+	edit(out)
+	return out
 }
 
 // requireTwoMachinesSatisfyTheScript signs with every machine, assembles a
@@ -327,7 +323,7 @@ func TestSignRefusesAKeyNotAtTheWalletLevel(t *testing.T) {
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
 	err := tamperedRefusal(t, env, func(b []byte) {
-		replaceKey(t, b, xpubs[2], editedKey(t, xpubs[2], func(k []byte) { k[4] = 3 })) // depth
+		replaceKey(t, b, xpubs[2], editedKey(xpubs[2], func(k []byte) { k[4] = 3 })) // depth
 	})
 	assert.ErrorContains(t, err, "at depth 3, want 2")
 }
@@ -338,9 +334,9 @@ func TestSignRefusesAKeyThatIsNotAPublicKey(t *testing.T) {
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 
 	err := tamperedRefusal(t, env, func(b []byte) {
-		replaceKey(t, b, xpubs[2], editedKey(t, xpubs[2], func(k []byte) { k[45] = 0x00 }))
+		replaceKey(t, b, xpubs[2], editedKey(xpubs[2], func(k []byte) { k[45] = 0x00 }))
 	})
-	assert.ErrorContains(t, err, "publicKeys[2]: a private extended key")
+	assert.ErrorContains(t, err, "publicKeys[2]: parsing: a private extended key")
 }
 
 // A signer repeated under another chain code, or as its negation, is refused.
@@ -353,7 +349,7 @@ func TestSignRefusesASignerRepeatedUpToSign(t *testing.T) {
 		"negation":         func(k []byte) { k[45] ^= 0x01 },
 	} {
 		err := tamperedRefusal(t, env, func(b []byte) {
-			replaceKey(t, b, xpubs[2], editedKey(t, xpubs[0], repeat))
+			replaceKey(t, b, xpubs[2], editedKey(xpubs[0], repeat))
 		})
 		assert.ErrorContains(t, err, "key 2 duplicates key 0", name)
 	}
@@ -413,7 +409,7 @@ func testEscrow() escrow.Terms {
 // escrowScriptOf rebuilds the envelope's escrow script.
 func escrowScriptOf(t *testing.T, env csp.Envelope) []byte {
 	t.Helper()
-	script, err := escrow.ForWallet(env.XpubStrings(), env.AccountIndex, int(env.Threshold), env.Escrow,
+	script, err := escrow.ForWallet(env.PublicKeys, env.AccountIndex, int(env.Threshold), env.Escrow,
 		keyParamsOf(t, env.PublicKeys))
 	require.NoError(t, err)
 	return script

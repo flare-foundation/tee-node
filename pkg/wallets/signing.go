@@ -108,7 +108,8 @@ func verifyKeccak256Secp256k1ECDSA(msg, signature, publicKey []byte) error {
 }
 
 // verifyDoubleSHA256Secp256k1ECDSA verifies the signature against a Bitcoin
-// published key: a Base58Check extended public key at m/87'/coin'.
+// published key: the 78-byte serialization of an extended public key at
+// m/87'/coin'.
 func verifyDoubleSHA256Secp256k1ECDSA(msg, signature, publicKey []byte) error {
 	pk, err := btc.ParsePubKey(publicKey)
 	if err != nil {

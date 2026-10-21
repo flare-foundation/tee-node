@@ -26,7 +26,7 @@ type Proposal struct {
 	tx           *wire.MsgTx
 	coin         uint32
 	params       *chaincfg.Params
-	accountXpubs []string
+	accountXpubs [][]byte
 	threshold    int
 	// kind is the kind of transaction signed, the one the command dispatches.
 	// It is the envelope's InstructionKind except for a nullified escrow
@@ -80,7 +80,7 @@ func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainI
 		return nil, err
 	}
 
-	accountXpubs, err := account.DeriveAccountXpubs(env.XpubStrings(), env.AccountIndex, params)
+	accountXpubs, err := account.DeriveAccountXpubs(env.PublicKeys, env.AccountIndex, params)
 	if err != nil {
 		return nil, fmt.Errorf("deriving account xpubs: %w", err)
 	}
@@ -193,7 +193,7 @@ func (p *Proposal) checkKind() error {
 // checkEscrowOutput checks that the transaction pays exactly once into the
 // escrow its terms and the wallet's keys define.
 func (p *Proposal) checkEscrowOutput() error {
-	script, err := escrow.ForWallet(p.env.XpubStrings(), p.env.AccountIndex, p.threshold, p.env.Escrow, p.params)
+	script, err := escrow.ForWallet(p.env.PublicKeys, p.env.AccountIndex, p.threshold, p.env.Escrow, p.params)
 	if err != nil {
 		return fmt.Errorf("building the escrow script: %w", err)
 	}
@@ -282,9 +282,9 @@ func CheckProposal(seed []byte, keyParams *chaincfg.Params, p *Proposal) error {
 	if err != nil {
 		return fmt.Errorf("deriving this machine's wallet key: %w", err)
 	}
-	// The envelope carries the keys as the registry publishes them, which is
-	// the text PubKey returns, so they compare byte for byte.
-	if !slices.Contains(p.env.XpubStrings(), minePK) {
+	// The envelope carries the keys as the registry publishes them, the
+	// serialization PubKey returns, so they compare byte for byte.
+	if !slices.ContainsFunc(p.env.PublicKeys, func(k []byte) bool { return bytes.Equal(k, minePK) }) {
 		return fmt.Errorf("this machine's m/%d'/%d' key is not among the envelope's %d signing keys",
 			Purpose, p.coin, len(p.env.PublicKeys))
 	}

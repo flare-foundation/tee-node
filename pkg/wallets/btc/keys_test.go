@@ -7,10 +7,12 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	btcecdsa "github.com/btcsuite/btcd/btcec/v2/ecdsa"
+	"github.com/btcsuite/btcd/btcutil/base58"
 	"github.com/btcsuite/btcd/btcutil/hdkeychain"
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,8 +58,9 @@ func TestGenerateProducesABIP32Seed(t *testing.T) {
 	assert.NotEqual(t, seed, other, "two generated seeds are identical")
 }
 
-// The published key is the Base58Check extended public key at m/87'/coin',
-// with the coin the chain parameters name.
+// The published key is the 78-byte serialization of the extended public key
+// at m/87'/coin', with the coin the chain parameters name: the bytes inside
+// its Base58Check text, without the checksum.
 func TestPublishedKeyIsTheWalletLevelOfItsNetwork(t *testing.T) {
 	for _, c := range []struct {
 		params *chaincfg.Params
@@ -78,7 +81,8 @@ func TestPublishedKeyIsTheWalletLevelOfItsNetwork(t *testing.T) {
 		require.NoError(t, err)
 		want, err := coin.Neuter()
 		require.NoError(t, err)
-		assert.Equal(t, want.String(), string(published), "the published key is not m/87'/%d'", c.coin)
+		assert.Equal(t, base58.Decode(want.String())[:account.SerializedXpubLen], published,
+			"the published key is not m/87'/%d'", c.coin)
 
 		key := parsed(t, published)
 		assert.False(t, key.IsPrivate(), "an extended PRIVATE key was published")
@@ -156,17 +160,21 @@ func TestPrivateKeyIsThePublishedKey(t *testing.T) {
 	}
 }
 
-// ParsePubKey accepts only a published key in Base58Check.
+// ParsePubKey accepts only a published key in its serialized form.
 func TestParsePubKeyRejectsAnotherForm(t *testing.T) {
 	m := testMachine(t)
 	leaf, err := btc.InputPubKey(m.seed, m.params, 0, 0, 0)
 	require.NoError(t, err)
 	_, err = btc.ParsePubKey(leaf)
-	assert.ErrorContains(t, err, "Base58Check", "parsed a bare point")
+	assert.ErrorContains(t, err, "78-byte", "parsed a bare point")
 
-	deeper, err := parsed(t, publishedKeyOf(t, m)).Derive(0)
+	key := parsed(t, publishedKeyOf(t, m))
+	_, err = btc.ParsePubKey([]byte(key.String()))
+	assert.ErrorContains(t, err, "78-byte", "parsed the Base58Check text")
+
+	deeper, err := key.Derive(0)
 	require.NoError(t, err)
-	_, err = btc.ParsePubKey([]byte(deeper.String()))
+	_, err = btc.ParsePubKey(serialized(t, deeper))
 	assert.ErrorContains(t, err, "not published at m/87'/coin'")
 }
 
@@ -175,9 +183,12 @@ func TestCheckPublishedKey(t *testing.T) {
 		published := publishedKeyOf(t, newMachine(t, params))
 		require.NoError(t, btc.CheckPubKey(published))
 
-		deeper, err := parsed(t, published).Derive(0)
+		key := parsed(t, published)
+		assert.ErrorContains(t, btc.CheckPubKey([]byte(key.String())), "78-byte", "the Base58Check text was accepted")
+
+		deeper, err := key.Derive(0)
 		require.NoError(t, err)
-		assert.ErrorContains(t, btc.CheckPubKey([]byte(deeper.String())), "not published at m/87'")
+		assert.ErrorContains(t, btc.CheckPubKey(serialized(t, deeper)), "not published at m/87'")
 	}
 
 	ecdsaKey, err := crypto.GenerateKey()
@@ -188,7 +199,7 @@ func TestCheckPublishedKey(t *testing.T) {
 	mainnet := parsed(t, publishedKeyOf(t, newMachine(t, &chaincfg.MainNetParams)))
 	asTpub, err := mainnet.CloneWithVersion(chaincfg.TestNet3Params.HDPublicKeyID[:])
 	require.NoError(t, err)
-	assert.ErrorContains(t, btc.CheckPubKey([]byte(asTpub.String())), "does not match coin 0'")
+	assert.ErrorContains(t, btc.CheckPubKey(serialized(t, asTpub)), "does not match coin 0'")
 }
 
 func TestDerivationIsDeterministicAndPathSensitive(t *testing.T) {
@@ -326,13 +337,21 @@ func publishedKeyOf(t *testing.T, m machine) []byte {
 	t.Helper()
 	k, err := btc.PubKey(m.seed, m.params)
 	require.NoError(t, err)
-	return []byte(k)
+	return k
 }
 
-// parsed parses a published key with btcd's parser.
+// parsed parses a published key.
 func parsed(t *testing.T, b []byte) *hdkeychain.ExtendedKey {
 	t.Helper()
-	k, err := hdkeychain.NewKeyFromString(string(b))
-	require.NoError(t, err, "the published key does not parse as a Base58Check BIP-32 extended key")
+	k, err := account.ParseSerializedXpub(b)
+	require.NoError(t, err, "the published key does not parse as a serialized BIP-32 extended public key")
 	return k
+}
+
+// serialized is the 78-byte serialization of an extended public key.
+func serialized(t *testing.T, k *hdkeychain.ExtendedKey) []byte {
+	t.Helper()
+	b, err := account.SerializeXpub(k)
+	require.NoError(t, err)
+	return b
 }

@@ -195,8 +195,8 @@ func VerifySignature(msg, signature, publicKey []byte, signingAlgo common.Hash) 
 }
 
 // CheckPublicKey checks that a public key has the form the signing algorithm
-// publishes: a 64-byte secp256k1 point, or for Bitcoin a Base58Check extended
-// public key at m/87'/coin'.
+// publishes: a 64-byte secp256k1 point, or for Bitcoin the 78-byte
+// serialization of an extended public key at m/87'/coin'.
 func CheckPublicKey(publicKey []byte, signingAlgo common.Hash) error {
 	switch signingAlgo {
 	case XRPSignAlgo, EVMSignAlgo, VRFAlgo:
@@ -233,7 +233,7 @@ func (w *Wallet) PubKey() ([]byte, error) {
 		return types.PubKeyToBytes(&prv.PublicKey), nil
 
 	case BTCSignAlgo:
-		// The Base58Check extended public key at m/87'/coin'.
+		// The 78-byte serialization of the extended public key at m/87'/coin'.
 		params, err := BTCKeyParams(w.KeyType)
 		if err != nil {
 			return nil, err
@@ -243,7 +243,7 @@ func (w *Wallet) PubKey() ([]byte, error) {
 			return nil, fmt.Errorf("cannot derive the extended public key: %w", err)
 		}
 
-		return []byte(key), nil
+		return key, nil
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}

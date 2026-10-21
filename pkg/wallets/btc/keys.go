@@ -1,9 +1,10 @@
 // Package btc implements Bitcoin wallet keys and signing.
 //
 // A Bitcoin wallet stores a BIP-32 seed and signs each input with the key at
-// m/87'/coin'/account/chain/index. The published key is the Base58Check
-// extended public key at m/87'/coin', where the chain parameters select the
-// coin: 0' for mainnet, 1' for test networks. The levels below it are
+// m/87'/coin'/account/chain/index. The published key is the 78-byte BIP-32
+// serialization of the extended public key at m/87'/coin', the form the chain
+// carries, where the chain parameters select the coin: 0' for mainnet, 1' for
+// test networks. The levels below it are
 // non-hardened, so the signers' published keys are enough to derive every
 // address. The hardened coin level confines a leaked key to one network.
 package btc
@@ -11,7 +12,6 @@ package btc
 import (
 	"bytes"
 	"crypto/ecdsa"
-	"errors"
 	"fmt"
 
 	"github.com/btcsuite/btcd/btcutil"
@@ -35,59 +35,58 @@ func GenerateSeed() ([]byte, error) {
 	return seed, nil
 }
 
-// PubKey returns the wallet's published key: the Base58Check extended
-// public key at m/87'/coin'.
-func PubKey(seed []byte, params *chaincfg.Params) (string, error) {
+// PubKey returns the wallet's published key: the 78-byte BIP-32
+// serialization of the extended public key at m/87'/coin'
+// (account.SerializedXpubLen).
+func PubKey(seed []byte, params *chaincfg.Params) ([]byte, error) {
 	coinType, err := account.CoinTypeFor(params)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	master, err := newMaster(seed)
 	if err != nil {
-		return "", fmt.Errorf("deriving master key: %w", err)
+		return nil, fmt.Errorf("deriving master key: %w", err)
 	}
 	defer master.zero()
 	purpose, err := master.child(hdkeychain.HardenedKeyStart + Purpose)
 	if err != nil {
-		return "", fmt.Errorf("deriving purpose %d': %w", Purpose, err)
+		return nil, fmt.Errorf("deriving purpose %d': %w", Purpose, err)
 	}
 	defer purpose.zero()
 	coinIndex := hdkeychain.HardenedKeyStart + coinType
 	coin, err := purpose.child(coinIndex)
 	if err != nil {
-		return "", fmt.Errorf("deriving coin type %d': %w", coinType, err)
+		return nil, fmt.Errorf("deriving coin type %d': %w", coinType, err)
 	}
 	defer coin.zero()
 
 	purposePub, err := publicKey(&purpose.key)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	coinPub, err := publicKey(&coin.key)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	parentFP := btcutil.Hash160(purposePub)[:4]
 	pub := hdkeychain.NewExtendedKey(params.HDPublicKeyID[:], coinPub, bytes.Clone(coin.chainCode[:]), parentFP, 2, coinIndex, false)
-	return pub.String(), nil
+	return account.SerializeXpub(pub)
 }
 
-// CheckPubKey checks that b is a published key: a Base58Check extended
-// public key at m/87'/coin' whose version bytes match the coin.
+// CheckPubKey checks that b is a published key: the 78-byte serialization of
+// an extended public key at m/87'/coin' whose version bytes match the coin.
 func CheckPubKey(b []byte) error {
 	_, err := parseExtendedPublicKey(b)
 	return err
 }
 
-// parseExtendedPublicKey parses a published key: a Base58Check extended public key
-// at m/87'/coin' whose version bytes match the coin (xpub for 0', tpub for 1').
+// parseExtendedPublicKey parses a published key: the 78-byte serialization of
+// an extended public key at m/87'/coin' whose version bytes match the coin
+// (xpub for 0', tpub for 1').
 func parseExtendedPublicKey(b []byte) (*hdkeychain.ExtendedKey, error) {
-	k, err := hdkeychain.NewKeyFromString(string(b))
+	k, err := account.ParseSerializedXpub(b)
 	if err != nil {
-		return nil, fmt.Errorf("not an extended key in Base58Check: %w", err)
-	}
-	if k.IsPrivate() {
-		return nil, errors.New("extended key is private, not public")
+		return nil, fmt.Errorf("not a serialized extended public key: %w", err)
 	}
 	if k.Depth() != 2 || k.ChildIndex() < hdkeychain.HardenedKeyStart {
 		return nil, fmt.Errorf("extended key is not published at m/%d'/coin'", Purpose)
@@ -97,7 +96,7 @@ func parseExtendedPublicKey(b []byte) (*hdkeychain.ExtendedKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !bytes.Equal(k.Version(), params.HDPublicKeyID[:]) {
+	if !account.HasPublicVersion(k, params) {
 		return nil, fmt.Errorf("extended key version %x does not match coin %d'", k.Version(), coin)
 	}
 	return k, nil

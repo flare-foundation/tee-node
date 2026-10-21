@@ -901,7 +901,7 @@ func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 		}
 		pub, err := btc.PubKey(s, &chaincfg.TestNet3Params)
 		require.NoError(t, err)
-		signers[i] = []byte(pub)
+		signers[i] = pub
 	}
 
 	prevTxid := chainhash.Hash{0x77}
