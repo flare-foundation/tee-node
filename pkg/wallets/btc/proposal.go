@@ -36,16 +36,6 @@ type Proposal struct {
 	scripts []csp.InputScript
 }
 
-// commandKinds maps each proposal command to the instruction kind dispatched
-// under it.
-var commandKinds = map[op.Command]uint8{
-	op.Pay:           csp.KindPayment,
-	op.Reissue:       csp.KindPayment,
-	op.Consolidate:   csp.KindConsolidation,
-	op.EscrowCreate:  csp.KindEscrowCreate,
-	op.EscrowReclaim: csp.KindEscrowReclaim,
-}
-
 // ParseProposal binds a proposal package to its finalized instruction and
 // returns the proposal it carries. It checks everything that does not depend on
 // a signing key, including that the proposal is of the kind the command
@@ -107,29 +97,28 @@ func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainI
 	return p, nil
 }
 
-// checkCommand checks that the envelope is of the kind dispatched under the
-// command, and returns the kind of transaction signed. A payment's first
-// attempt is dispatched under Pay and its later attempts under Reissue.
-//
-// A nullified escrow create or reclaim is dispatched under Consolidate: its
-// transaction is a consolidation, while its envelope keeps the escrow's kind,
-// as its instruction record does. Consolidate therefore also accepts an escrow
-// kind, and the proposal is signed as the consolidation the command names.
+// checkCommand checks that the command is one the channel dispatches the
+// envelope's attempt under (csp.OpCommandOf), and returns the kind of
+// transaction signed. A nullified escrow create or reclaim keeps its escrow
+// kind and is dispatched under Consolidate; it is signed as the consolidation
+// its transaction is.
 func checkCommand(command op.Command, env csp.Envelope) (uint8, error) {
-	kind, ok := commandKinds[command]
-	if !ok {
-		return 0, fmt.Errorf("%s is not a bitcoin proposal command", command)
+	plain, err := csp.OpCommandOf(env.InstructionKind, false, env.Attempt)
+	if err != nil {
+		return 0, err
 	}
-	nullifiedEscrow := command == op.Consolidate &&
-		(env.InstructionKind == csp.KindEscrowCreate || env.InstructionKind == csp.KindEscrowReclaim)
-	if env.InstructionKind != kind && !nullifiedEscrow {
-		return 0, fmt.Errorf("%s dispatches instruction kind %d, but the envelope is kind %d",
-			command, kind, env.InstructionKind)
+	nullified, err := csp.OpCommandOf(env.InstructionKind, true, env.Attempt)
+	if err != nil {
+		return 0, err
 	}
-	if kind == csp.KindPayment && (command == op.Pay) != (env.Attempt == 0) {
-		return 0, fmt.Errorf("%s does not dispatch attempt %d", command, env.Attempt)
+	if command == plain {
+		return env.InstructionKind, nil
 	}
-	return kind, nil
+	if command == nullified {
+		return csp.KindConsolidation, nil
+	}
+	return 0, fmt.Errorf("%s does not dispatch attempt %d of an instruction of kind %d, which is dispatched under %s",
+		command, env.Attempt, env.InstructionKind, plain)
 }
 
 // checkAccount checks that the envelope's keys, threshold and account index

@@ -336,7 +336,7 @@ func TestSignRefusesAKeyThatIsNotAPublicKey(t *testing.T) {
 	err := tamperedRefusal(t, env, func(b []byte) {
 		replaceKey(t, b, xpubs[2], editedKey(xpubs[2], func(k []byte) { k[45] = 0x00 }))
 	})
-	assert.ErrorContains(t, err, "publicKeys[2]: parsing: a private extended key")
+	assert.ErrorContains(t, err, "key 2: parsing: a private extended key")
 }
 
 // A signer repeated under another chain code, or as its negation, is refused.
@@ -504,13 +504,13 @@ func TestParseRefusesAProposalOfAnotherKind(t *testing.T) {
 	_, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 	for _, command := range []op.Command{op.Consolidate, op.EscrowCreate, op.EscrowReclaim} {
-		assert.ErrorContains(t, parse(t, command, env), "but the envelope is kind 0", "%s", command)
+		assert.ErrorContains(t, parse(t, command, env), "does not dispatch attempt", "%s", command)
 	}
-	assert.ErrorContains(t, parse(t, op.Prove, env), "is not a bitcoin proposal command")
+	assert.ErrorContains(t, parse(t, op.Prove, env), "does not dispatch attempt")
 
 	consolidation := voidProposal(t, xpubs, csp.KindConsolidation, wire.NewTxOut(inputValue-20_000, changePkScript(t, xpubs)))
 	assert.NoError(t, parse(t, op.Consolidate, consolidation))
-	assert.ErrorContains(t, parse(t, op.Pay, consolidation), "but the envelope is kind 1")
+	assert.ErrorContains(t, parse(t, op.Pay, consolidation), "does not dispatch attempt")
 }
 
 // A payment's first attempt is dispatched under Pay and its later ones under
@@ -795,7 +795,7 @@ func TestParseSignsANullifiedEscrowUnderConsolidate(t *testing.T) {
 
 	// Consolidate does not accept a payment.
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
-	assert.ErrorContains(t, parse(t, op.Consolidate, env), "but the envelope is kind 0")
+	assert.ErrorContains(t, parse(t, op.Consolidate, env), "does not dispatch attempt")
 }
 
 // withTx returns env with its transaction changed by edit.

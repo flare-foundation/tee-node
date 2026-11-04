@@ -82,24 +82,12 @@ func CheckPubKey(b []byte) error {
 
 // parseExtendedPublicKey parses a published key: the 78-byte serialization of
 // an extended public key at m/87'/coin' whose version bytes match the coin
-// (xpub for 0', tpub for 1').
+// (account.WalletKeysCoinType).
 func parseExtendedPublicKey(b []byte) (*hdkeychain.ExtendedKey, error) {
-	k, err := account.ParseSerializedXpub(b)
-	if err != nil {
-		return nil, fmt.Errorf("not a serialized extended public key: %w", err)
-	}
-	if k.Depth() != 2 || k.ChildIndex() < hdkeychain.HardenedKeyStart {
-		return nil, fmt.Errorf("extended key is not published at m/%d'/coin'", Purpose)
-	}
-	coin := k.ChildIndex() - hdkeychain.HardenedKeyStart
-	params, err := account.KeyParamsForCoinType(coin)
-	if err != nil {
+	if _, err := account.WalletKeysCoinType([][]byte{b}); err != nil {
 		return nil, err
 	}
-	if !account.HasPublicVersion(k, params) {
-		return nil, fmt.Errorf("extended key version %x does not match coin %d'", k.Version(), coin)
-	}
-	return k, nil
+	return account.ParseSerializedXpub(b)
 }
 
 // SignInput signs a BIP-143 sighash, without further hashing, with the key at
