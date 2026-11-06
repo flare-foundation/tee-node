@@ -34,7 +34,7 @@ func TestDerivationMatchesHDKeychain(t *testing.T) {
 			coinType, err := account.CoinTypeFor(params)
 			require.NoError(t, err)
 			path := []uint32{
-				hdkeychain.HardenedKeyStart + Purpose,
+				hdkeychain.HardenedKeyStart + account.Purpose,
 				hdkeychain.HardenedKeyStart + coinType,
 				c.account, uint32(c.chain), c.index,
 			}

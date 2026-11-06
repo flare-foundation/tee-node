@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
-	"strings"
 
 	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/ethereum/go-ethereum/common"
@@ -17,6 +16,7 @@ import (
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 	"github.com/flare-foundation/go-flare-common/pkg/abicoder"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
+	"github.com/flare-foundation/go-flare-common/pkg/convert"
 	csigning "github.com/flare-foundation/go-flare-common/pkg/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
@@ -52,14 +52,8 @@ func BTCKeyParams(keyType common.Hash) (*chaincfg.Params, error) {
 	case TestBTCType:
 		return account.KeyParamsForCoinType(account.CoinTypeTestnet)
 	default:
-		return nil, fmt.Errorf("key type %q is not a Bitcoin key type (want BTC or testBTC)", hashName(keyType))
+		return nil, fmt.Errorf("key type %q is not a Bitcoin key type (want BTC or testBTC)", convert.CommonHashToString(keyType))
 	}
-}
-
-// hashName returns a name encoded with utils.ToHash, such as a key type or a
-// signing algorithm, without its zero padding.
-func hashName(h common.Hash) string {
-	return strings.TrimRight(string(h[:]), "\x00")
 }
 
 // keyTypesByAlgo lists the key types a key of each signing algorithm can be
@@ -79,7 +73,7 @@ func checkKeyTypeAndAlgo(keyType, signingAlgo common.Hash) error {
 		return errors.New("signing algorithm not supported")
 	}
 	if !slices.Contains(keyTypes, keyType) {
-		return fmt.Errorf("key type %q cannot use signing algorithm %q", hashName(keyType), hashName(signingAlgo))
+		return fmt.Errorf("key type %q cannot use signing algorithm %q", convert.CommonHashToString(keyType), convert.CommonHashToString(signingAlgo))
 	}
 	return nil
 }

@@ -203,48 +203,25 @@ func (p *Proposal) checkEscrowOutput() error {
 }
 
 // checkConsolidation checks a consolidation, which a nullified escrow
-// operation's transaction also is. It declares no payments, opens with the
-// batch prefix (the account's anchor, the fee-bump output and the envelope's
-// nonce), and pays every later output to the account's change address (1/0),
-// at least one and fewer than it has inputs. The verifiers judge it by the
-// same rule.
+// operation's transaction also is: it opens with the batch prefix for the
+// envelope's anchor and nonce (csp.CheckPrefix) and merges the wallet's coins
+// into its change address (csp.CheckConsolidation). The verifiers judge it by
+// the same functions.
 func (p *Proposal) checkConsolidation() error {
 	env := p.env
-	if env.PaymentCount != 0 {
-		return fmt.Errorf("a consolidation declares %d payments", env.PaymentCount)
-	}
 	anchor, err := p.pkScriptAt(account.External, env.AnchorIndex)
 	if err != nil {
 		return err
 	}
-	change, err := p.pkScriptAt(account.Internal, 0)
+	change, err := p.pkScriptAt(account.ChangeChain, account.ChangeIndex)
 	if err != nil {
 		return err
 	}
-	b, err := batch.Parse(batch.FromMsgTx(p.tx), change)
-	if err != nil {
-		return fmt.Errorf("parsing the consolidation's outputs: %w", err)
+	outputs := batch.FromMsgTx(p.tx)
+	if err := csp.CheckPrefix(outputs, anchor, env.Nonce); err != nil {
+		return err
 	}
-	if !bytes.Equal(p.tx.TxOut[0].PkScript, anchor) {
-		return fmt.Errorf("output 0 of a consolidation does not pay anchor %d", env.AnchorIndex)
-	}
-	if out := p.tx.TxOut[1]; !bytes.Equal(out.PkScript, batch.P2AScript()) || out.Value != batch.P2AValueSat {
-		return errors.New("output 1 of a consolidation is not the fee-bump output")
-	}
-	if b.Nonce != env.Nonce {
-		return fmt.Errorf("a consolidation carries nonce %d, but the envelope names %d", b.Nonce, env.Nonce)
-	}
-	if len(b.Groups) != 0 {
-		return fmt.Errorf("a consolidation carries %d payment groups", len(b.Groups))
-	}
-	if len(b.Change) == 0 {
-		return errors.New("a consolidation creates no output for the wallet")
-	}
-	if len(b.Change) >= len(env.Inputs) {
-		return fmt.Errorf("the transaction is not a consolidation: %d inputs into %d outputs",
-			len(env.Inputs), len(b.Change))
-	}
-	return nil
+	return csp.CheckConsolidation(env, outputs, change)
 }
 
 // pkScriptAt returns the scriptPubKey of the account's k-of-n at the given
@@ -275,7 +252,7 @@ func CheckProposal(seed []byte, keyParams *chaincfg.Params, p *Proposal) error {
 	// serialization PubKey returns, so they compare byte for byte.
 	if !slices.ContainsFunc(p.env.PublicKeys, func(k []byte) bool { return bytes.Equal(k, minePK) }) {
 		return fmt.Errorf("this machine's m/%d'/%d' key is not among the envelope's %d signing keys",
-			Purpose, p.coin, len(p.env.PublicKeys))
+			account.Purpose, p.coin, len(p.env.PublicKeys))
 	}
 	return nil
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 	"github.com/flare-foundation/go-flare-common/pkg/abicoder"
+	"github.com/flare-foundation/go-flare-common/pkg/convert"
 	csigning "github.com/flare-foundation/go-flare-common/pkg/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
@@ -673,7 +674,7 @@ func TestKeyGenerationEnforcesKeyTypeAndAlgoPairs(t *testing.T) {
 		{XRPType, BTCSignAlgo, false},
 		{utils.ToHash("DOGE"), BTCSignAlgo, false},
 	} {
-		name := hashName(c.keyType) + "/" + hashName(c.signingAlgo)
+		name := convert.CommonHashToString(c.keyType) + "/" + convert.CommonHashToString(c.signingAlgo)
 		kg := createKeyGenerateRequest(teeID, common.HexToHash("0x01"), 1, c.keyType, c.signingAlgo, adminPubKeys, []common.Address{})
 
 		checkErr := CheckKeyGenerate(kg, teeID)
@@ -692,7 +693,7 @@ func TestKeyGenerationEnforcesKeyTypeAndAlgoPairs(t *testing.T) {
 func TestEveryAlgorithmHasKeyTypes(t *testing.T) {
 	require.Len(t, keyTypesByAlgo, len(Algos))
 	for _, algo := range Algos {
-		require.NotEmpty(t, keyTypesByAlgo[algo], hashName(algo))
+		require.NotEmpty(t, keyTypesByAlgo[algo], convert.CommonHashToString(algo))
 	}
 }
 

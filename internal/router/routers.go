@@ -52,12 +52,9 @@ func NewPMWRouter(teeNode *pnode.Node, wStorage *wallets.Storage, pStorage *poli
 	r.RegisterInstructionProcessor(op.XRP, op.Pay, instructions.NewProcessor(sp.SignXRPLPayment, teeNode, pStorage, false))
 	r.RegisterInstructionProcessor(op.XRP, op.Reissue, instructions.NewProcessor(sp.SignXRPLPayment, teeNode, pStorage, false))
 
-	r.RegisterInstructionProcessor(op.BTC, op.Pay, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, true))
-	r.RegisterInstructionProcessor(op.BTC, op.Reissue, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, true))
-
-	r.RegisterInstructionProcessor(op.BTC, op.EscrowCreate, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, true))
-	r.RegisterInstructionProcessor(op.BTC, op.EscrowReclaim, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, true))
-	r.RegisterInstructionProcessor(op.BTC, op.Consolidate, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, true))
+	for _, c := range op.Commands(op.BTC) {
+		r.RegisterInstructionProcessor(op.BTC, c, instructions.NewProcessor(sp.SignBTCPayment, teeNode, pStorage, true))
+	}
 
 	vp := vrfutils.NewProcessor(teeNode, wStorage)
 	r.RegisterInstructionProcessor(op.Wallet, op.VRF, instructions.NewProcessor(vp.ProveRandomness, teeNode, pStorage, true))

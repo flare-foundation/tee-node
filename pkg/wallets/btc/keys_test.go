@@ -75,7 +75,7 @@ func TestPublishedKeyIsTheWalletLevelOfItsNetwork(t *testing.T) {
 		// Compare with btcd's own derivation and serialization.
 		master, err := hdkeychain.NewMaster(m.seed, c.params)
 		require.NoError(t, err)
-		purpose, err := master.Derive(hdkeychain.HardenedKeyStart + btc.Purpose)
+		purpose, err := master.Derive(hdkeychain.HardenedKeyStart + account.Purpose)
 		require.NoError(t, err)
 		coin, err := purpose.Derive(hdkeychain.HardenedKeyStart + c.coin)
 		require.NoError(t, err)
@@ -299,7 +299,7 @@ func TestSignInputRejectsAMalformedSighash(t *testing.T) {
 
 // hdLeaf derives the private key at m/87'/coin'/account/chain/index with
 // btcd's hdkeychain, as an independent reference.
-func hdLeaf(t *testing.T, m machine, account uint32, chain uint8, index uint32) *btcec.PrivateKey {
+func hdLeaf(t *testing.T, m machine, accountIndex uint32, chain uint8, index uint32) *btcec.PrivateKey {
 	t.Helper()
 	k, err := hdkeychain.NewMaster(m.seed, m.params)
 	require.NoError(t, err)
@@ -307,7 +307,7 @@ func hdLeaf(t *testing.T, m machine, account uint32, chain uint8, index uint32) 
 	if m.params.Name == chaincfg.MainNetParams.Name {
 		coin = 0
 	}
-	for _, i := range []uint32{hdkeychain.HardenedKeyStart + btc.Purpose, hdkeychain.HardenedKeyStart + coin, account, uint32(chain), index} {
+	for _, i := range []uint32{hdkeychain.HardenedKeyStart + account.Purpose, hdkeychain.HardenedKeyStart + coin, accountIndex, uint32(chain), index} {
 		k, err = k.Derive(i)
 		require.NoError(t, err)
 	}

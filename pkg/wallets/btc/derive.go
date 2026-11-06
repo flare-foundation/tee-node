@@ -109,9 +109,9 @@ func walletKey(seed []byte, params *chaincfg.Params) (extendedPrivateKey, error)
 		return extendedPrivateKey{}, fmt.Errorf("deriving master key: %w", err)
 	}
 	defer master.zero()
-	purpose, err := master.child(hdkeychain.HardenedKeyStart + Purpose)
+	purpose, err := master.child(hdkeychain.HardenedKeyStart + account.Purpose)
 	if err != nil {
-		return extendedPrivateKey{}, fmt.Errorf("deriving purpose %d': %w", Purpose, err)
+		return extendedPrivateKey{}, fmt.Errorf("deriving purpose %d': %w", account.Purpose, err)
 	}
 	defer purpose.zero()
 	coin, err := purpose.child(hdkeychain.HardenedKeyStart + coinType)

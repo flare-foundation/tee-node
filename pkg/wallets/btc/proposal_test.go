@@ -773,7 +773,7 @@ func TestParseSignsANullifiedEscrowUnderConsolidate(t *testing.T) {
 			env  csp.Envelope
 			want string
 		}{
-			"pays elsewhere": {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, elsewhere)), batch.ErrValueBeforeGroup.Error()},
+			"pays elsewhere": {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, elsewhere)), "not this wallet's change address"},
 			"pays no change": {voidProposal(t, xpubs, kind), "creates no output for the wallet"},
 			"splits a coin":  {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, change)), "is not a consolidation"},
 		} {
@@ -810,13 +810,19 @@ func withTx(t *testing.T, env csp.Envelope, edit func(*wire.MsgTx)) csp.Envelope
 }
 
 // A consolidation, and a nullified escrow operation signed as one, opens with
-// the batch prefix and pays only the account's change address.
+// the batch prefix and pays only the account's change address. Its anchor
+// output holds exactly account.MinAnchorValueSat and its fee-bump output at
+// most batch.P2AValueSat.
 func TestParseChecksAConsolidationsOutputs(t *testing.T) {
 	_, xpubs := fleet(t, 3)
 	change := changePkScript(t, xpubs)
 	for _, kind := range []uint8{csp.KindConsolidation, csp.KindEscrowCreate} {
 		env := voidProposal(t, xpubs, kind, wire.NewTxOut(inputValue-20_000, change))
 		require.NoError(t, parse(t, op.Consolidate, env), "kind %d", kind)
+		for _, v := range []int64{0, batch.P2AValueSat - 1} {
+			below := withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[1].Value = v })
+			require.NoError(t, parse(t, op.Consolidate, below), "kind %d: fee-bump value %d", kind, v)
+		}
 
 		wrongNonce := env
 		wrongNonce.Nonce++
@@ -824,13 +830,15 @@ func TestParseChecksAConsolidationsOutputs(t *testing.T) {
 			env  csp.Envelope
 			want string
 		}{
-			"pays elsewhere": {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, []byte{0x00, 0x14, 0x01})), batch.ErrValueBeforeGroup.Error()},
-			"no anchor":      {withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[0].PkScript = change }), "does not pay anchor 0"},
-			"fee-bump value": {withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[1].Value = 10_000 }), "is not the fee-bump output"},
-			"wrong nonce":    {wrongNonce, "carries nonce 7, but the envelope names 8"},
+			"pays elsewhere": {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, []byte{0x00, 0x14, 0x01})), "not this wallet's change address"},
+			"no anchor":      {withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[0].PkScript = change }), "output[0] does not pay the anchor"},
+			"anchor value": {withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[0].Value = account.MinAnchorValueSat + 1 }),
+				"the anchor value is"},
+			"fee-bump value": {withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[1].Value = batch.P2AValueSat + 1 }), batch.ErrFeeBumpOutput.Error()},
+			"wrong nonce":    {wrongNonce, "carries nonce 7, want 8"},
 			"a payment group": {withTx(t, env, func(tx *wire.MsgTx) {
 				tx.TxOut = append(tx.TxOut[:3], wire.NewTxOut(0, batch.ReferenceScript([32]byte{0x01})), tx.TxOut[3])
-			}), "carries 1 payment groups"},
+			}), "not this wallet's change address"},
 		} {
 			assert.ErrorContains(t, parse(t, op.Consolidate, c.env), c.want, "kind %d: %s", kind, name)
 		}

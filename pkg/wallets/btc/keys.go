@@ -20,9 +20,6 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
 )
 
-// Purpose is the BIP-87 purpose index.
-const Purpose = 87
-
 // seedLen is the length of a new BIP-32 seed in bytes.
 const seedLen = 32
 
@@ -48,9 +45,9 @@ func PubKey(seed []byte, params *chaincfg.Params) ([]byte, error) {
 		return nil, fmt.Errorf("deriving master key: %w", err)
 	}
 	defer master.zero()
-	purpose, err := master.child(hdkeychain.HardenedKeyStart + Purpose)
+	purpose, err := master.child(hdkeychain.HardenedKeyStart + account.Purpose)
 	if err != nil {
-		return nil, fmt.Errorf("deriving purpose %d': %w", Purpose, err)
+		return nil, fmt.Errorf("deriving purpose %d': %w", account.Purpose, err)
 	}
 	defer purpose.zero()
 	coinIndex := hdkeychain.HardenedKeyStart + coinType
@@ -90,14 +87,8 @@ func parseExtendedPublicKey(b []byte) (*hdkeychain.ExtendedKey, error) {
 	return account.ParseSerializedXpub(b)
 }
 
-// SignInput signs a BIP-143 sighash, without further hashing, with the key at
-// the given coordinates below m/87'/coin'.
-func SignInput(seed []byte, params *chaincfg.Params, account uint32, chain uint8, index uint32, sighash []byte) ([]byte, error) {
-	sig, _, err := signInput(seed, params, account, chain, index, sighash)
-	return sig, err
-}
-
-// signInput signs a BIP-143 sighash like SignInput and also returns the
+// signInput signs a BIP-143 sighash, without further hashing, with the key at
+// the given coordinates below m/87'/coin', and returns the signature and the
 // compressed public key of the signing key.
 func signInput(seed []byte, params *chaincfg.Params, account uint32, chain uint8, index uint32, sighash []byte) ([]byte, []byte, error) {
 	if len(sighash) != 32 {
@@ -117,17 +108,6 @@ func signInput(seed []byte, params *chaincfg.Params, account uint32, chain uint8
 		return nil, nil, err
 	}
 	return sig, pub, nil
-}
-
-// InputPubKey returns the compressed public key at the given coordinates below
-// m/87'/coin'.
-func InputPubKey(seed []byte, params *chaincfg.Params, account uint32, chain uint8, index uint32) ([]byte, error) {
-	k, err := deriveKey(seed, params, account, chain, index)
-	if err != nil {
-		return nil, err
-	}
-	defer k.zero()
-	return publicKey(&k.key)
 }
 
 // PrivateKey returns the 32-byte private key at m/87'/coin', whose public key
