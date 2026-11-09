@@ -933,12 +933,13 @@ func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 	pkg := append(raw, sig...)
 
 	original, err := csp.Instruction{
-		TeeIdKeyIdPairs:  []walletpayments.TeeIdKeyIdPair{{TeeId: teeNode.TeeID(), KeyId: keyID}},
-		WalletId:         walletID,
-		SourceId:         env.SourceId,
-		AccountHash:      env.AccountHash,
-		SequencePosition: env.SequencePosition,
-		PackageHash:      crypto.Keccak256Hash(pkg),
+		TeeIdKeyIdPairs:     []walletpayments.TeeIdKeyIdPair{{TeeId: teeNode.TeeID(), KeyId: keyID}},
+		WalletId:            walletID,
+		SourceId:            env.SourceId,
+		AccountHash:         env.AccountHash,
+		SequencePosition:    env.SequencePosition,
+		PackageHash:         crypto.Keccak256Hash(pkg),
+		ChainCommitmentHash: env.ChainCommitmentHash(),
 	}.Encode()
 	require.NoError(t, err)
 

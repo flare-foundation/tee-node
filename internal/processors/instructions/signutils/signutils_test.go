@@ -653,12 +653,13 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 	pkg := append(raw, sig...)
 
 	original, err := csp.Instruction{
-		TeeIdKeyIdPairs:  []walletpayments.TeeIdKeyIdPair{{TeeId: s.teeID, KeyId: wal.KeyID}},
-		WalletId:         s.walletID,
-		SourceId:         env.SourceId,
-		AccountHash:      env.AccountHash,
-		SequencePosition: env.SequencePosition,
-		PackageHash:      crypto.Keccak256Hash(pkg),
+		TeeIdKeyIdPairs:     []walletpayments.TeeIdKeyIdPair{{TeeId: s.teeID, KeyId: wal.KeyID}},
+		WalletId:            s.walletID,
+		SourceId:            env.SourceId,
+		AccountHash:         env.AccountHash,
+		SequencePosition:    env.SequencePosition,
+		PackageHash:         crypto.Keccak256Hash(pkg),
+		ChainCommitmentHash: env.ChainCommitmentHash(),
 	}.Encode()
 	require.NoError(t, err)
 

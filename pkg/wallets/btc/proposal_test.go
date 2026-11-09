@@ -145,7 +145,8 @@ func instructionFor(env csp.Envelope, pkg []byte) csp.Instruction {
 		WalletId: env.WalletId, SourceId: env.SourceId, AccountIndex: env.AccountIndex,
 		AccountHash:      env.AccountHash,
 		SequencePosition: env.SequencePosition, Attempt: env.Attempt,
-		PackageHash: crypto.Keccak256Hash(pkg),
+		PackageHash:         crypto.Keccak256Hash(pkg),
+		ChainCommitmentHash: env.ChainCommitmentHash(),
 	}
 }
 
