@@ -634,7 +634,7 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 	env := csp.Envelope{
 		WalletId: s.walletID, SourceId: utils.ToHash("testBTC"),
 		SequencePosition: 1, EligibleGeneration: 1, PaymentCount: 1,
-		WalletRegistry: common.Address{0x0e}, AccountHash: testutils.BTCAccountHash(t, utils.ToHash("testBTC"), signers, 2),
+		AccountHash:     testutils.BTCAccountHash(t, utils.ToHash("testBTC"), signers, 2),
 		FeeReference:    csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		RawUnsignedTx:   buf.Bytes(),
 		Inputs:          []csp.Input{{Txid: prevTxid, Vout: 0, ValueSat: 20_000, Chain: 0, Index: 0}},

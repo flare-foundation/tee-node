@@ -30,7 +30,7 @@ type Proposal struct {
 	threshold    int
 	// kind is the kind of transaction signed, the one the command dispatches.
 	// It is the envelope's InstructionKind except for a nullified escrow
-	// operation, which keeps its escrow kind and is signed as a consolidation.
+	// create, which keeps its escrow kind and is signed as a consolidation.
 	kind uint8
 	// scripts are the inputs' witness scripts and signer keys.
 	scripts []csp.InputScript
@@ -99,9 +99,9 @@ func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainI
 
 // checkCommand checks that the command is one the channel dispatches the
 // envelope's attempt under (csp.OpCommandOf), and returns the kind of
-// transaction signed. A nullified escrow create or reclaim keeps its escrow
-// kind and is dispatched under Consolidate; it is signed as the consolidation
-// its transaction is.
+// transaction signed. A nullified escrow create keeps its escrow kind and is
+// dispatched under Consolidate; it is signed as the consolidation its
+// transaction is.
 func checkCommand(command op.Command, env csp.Envelope) (uint8, error) {
 	plain, err := csp.OpCommandOf(env.InstructionKind, false, env.Attempt)
 	if err != nil {
@@ -149,29 +149,20 @@ func (p *Proposal) checkAccount(sourceID, accountHash [32]byte) error {
 }
 
 // checkKind checks the transaction against the kind signed: an escrow create
-// pays into its escrow once, an escrow reclaim spends its escrow, and a payment
-// or a consolidation carries no escrow, a consolidation paying only the wallet.
+// pays into its escrow once, and a payment or a consolidation carries no
+// escrow terms, a consolidation paying only the wallet. Any kind may spend
+// expired escrows, whose witness scripts are built from the envelope's
+// SpentEscrows (csp.Envelope.InputScripts).
 func (p *Proposal) checkKind() error {
 	env := p.env
-	// Decoding allows at most one escrow input.
-	escrowInput := slices.IndexFunc(env.Inputs, func(in csp.Input) bool { return in.IsEscrow })
-	switch p.kind {
-	case csp.KindEscrowCreate:
-		if escrowInput >= 0 {
-			return fmt.Errorf("input %d: an escrow create spends an escrow", escrowInput)
-		}
+	if p.kind == csp.KindEscrowCreate {
 		if escrow.IsZero(env.Escrow) {
 			return errors.New("an escrow create carries no escrow terms")
 		}
 		return p.checkEscrowOutput()
-	case csp.KindEscrowReclaim:
-		if escrowInput < 0 {
-			return errors.New("an escrow reclaim spends no escrow")
-		}
-		return nil
 	}
-	if escrowInput >= 0 || !escrow.IsZero(env.Escrow) {
-		return errors.New("a payment or consolidation carries an escrow")
+	if !escrow.IsZero(env.Escrow) {
+		return errors.New("a payment or consolidation carries escrow terms")
 	}
 	if p.kind == csp.KindConsolidation {
 		return p.checkConsolidation()
@@ -202,8 +193,8 @@ func (p *Proposal) checkEscrowOutput() error {
 	return nil
 }
 
-// checkConsolidation checks a consolidation, which a nullified escrow
-// operation's transaction also is: it opens with the batch prefix for the
+// checkConsolidation checks a consolidation, which a nullified escrow create's
+// transaction also is: it opens with the batch prefix for the
 // envelope's anchor and nonce (csp.CheckPrefix) and merges the wallet's coins
 // into its change address (csp.CheckConsolidation). The verifiers judge it by
 // the same functions.

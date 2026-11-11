@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"slices"
 	"testing"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -87,9 +88,6 @@ func twoOfThree(signers [][]byte) spec {
 // testBTCSource is the source ID of test network proposals.
 var testBTCSource = utils.ToHash("testBTC")
 
-// testRegistry is the registry holding the test wallets.
-var testRegistry = common.Address{0x0e}
-
 // accountAddressOn returns the account's registered address, its anchor 0,
 // encoded for net.
 func accountAddressOn(t *testing.T, xpubs [][]byte, threshold uint64, account uint32, net *chaincfg.Params) string {
@@ -126,7 +124,7 @@ func proposal(t *testing.T, s spec) (csp.Envelope, []byte, csp.Instruction, []by
 		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
 		AccountIndex: s.account, SequencePosition: 1, EligibleGeneration: 1,
 		InstructionKind: csp.KindPayment, PaymentCount: 1, AnchorIndex: 0, Nonce: 0, Attempt: 0,
-		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, s.signers, s.threshold, s.account),
+		AccountHash:   accountHashFor(t, s.signers, s.threshold, s.account),
 		FeeReference:  csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		RawUnsignedTx: buf.Bytes(),
 		Inputs: []csp.Input{
@@ -407,10 +405,11 @@ func testEscrow() escrow.Terms {
 	}
 }
 
-// escrowScriptOf rebuilds the envelope's escrow script.
-func escrowScriptOf(t *testing.T, env csp.Envelope) []byte {
+// escrowScriptOf builds the script of the escrow with the given terms under the
+// envelope's wallet.
+func escrowScriptOf(t *testing.T, env csp.Envelope, terms escrow.Terms) []byte {
 	t.Helper()
-	script, err := escrow.ForWallet(env.PublicKeys, env.AccountIndex, int(env.Threshold), env.Escrow,
+	script, err := escrow.ForWallet(env.PublicKeys, env.AccountIndex, int(env.Threshold), terms,
 		keyParamsOf(t, env.PublicKeys))
 	require.NoError(t, err)
 	return script
@@ -424,7 +423,7 @@ func escrowCreateProposal(t *testing.T, xpubs [][]byte, n int) csp.Envelope {
 		ProposerAddress: proposerAddress(),
 		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
 		SequencePosition: 1, EligibleGeneration: 1, InstructionKind: csp.KindEscrowCreate,
-		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, xpubs, 2, 0),
+		AccountHash:  accountHashFor(t, xpubs, 2, 0),
 		FeeReference: csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		Escrow:       testEscrow(),
 		PublicKeys:   xpubs,
@@ -434,7 +433,7 @@ func escrowCreateProposal(t *testing.T, xpubs [][]byte, n int) csp.Envelope {
 	prev := chainhash.Hash{0x77}
 	tx := wire.NewMsgTx(3)
 	tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&prev, 0), nil, nil))
-	escrowOut := p2wsh(t, escrowScriptOf(t, env))
+	escrowOut := p2wsh(t, escrowScriptOf(t, env, env.Escrow))
 	for range n {
 		tx.AddTxOut(wire.NewTxOut(100_000, escrowOut))
 	}
@@ -447,44 +446,60 @@ func escrowCreateProposal(t *testing.T, xpubs [][]byte, n int) csp.Envelope {
 	return env
 }
 
-// escrowProposal returns an escrow reclaim whose second input is the escrow.
-func escrowProposal(t *testing.T, xpubs [][]byte) csp.Envelope {
+// spentEscrowCreate is the sequence position of the escrow create whose
+// expired escrow withEscrowInput spends.
+const spentEscrowCreate = 5
+
+// withEscrowInput returns env with one more input, an expired escrow of the
+// account spent through its timeout path, whose terms are testEscrow's.
+func withEscrowInput(t *testing.T, env csp.Envelope) csp.Envelope {
+	t.Helper()
+	escrowOut := chainhash.Hash{0x88}
+	env = withTx(t, env, func(tx *wire.MsgTx) {
+		tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&escrowOut, 1), nil, nil))
+	})
+	env.Inputs = append(slices.Clone(env.Inputs), csp.Input{
+		Txid: escrowOut, Vout: 1, ValueSat: uint64(inputValue),
+		Chain: uint8(escrow.TimeoutChain), Index: escrow.TimeoutIndex, EscrowCreatePosition: spentEscrowCreate,
+	})
+	env.SpentEscrows = append(slices.Clone(env.SpentEscrows), testEscrow())
+	return env
+}
+
+// escrowSpendProposal returns a payment whose second input is an expired
+// escrow.
+func escrowSpendProposal(t *testing.T, xpubs [][]byte) csp.Envelope {
 	t.Helper()
 	// Input 0 is the anchor and cannot be an escrow.
-	anchor, escrowOut := chainhash.Hash{0x77}, chainhash.Hash{0x88}
+	anchor := chainhash.Hash{0x77}
 	tx := wire.NewMsgTx(3)
 	tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&anchor, 0), nil, nil))
-	tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&escrowOut, 1), nil, nil))
 	tx.AddTxOut(wire.NewTxOut(2*inputValue-10_000, []byte{0x00, 0x14, 0x01}))
 	var buf bytes.Buffer
 	require.NoError(t, tx.SerializeNoWitness(&buf))
 
-	return csp.Envelope{
+	return withEscrowInput(t, csp.Envelope{
 		ProposerAddress: proposerAddress(),
 		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
-		SequencePosition: 1, EligibleGeneration: 1, InstructionKind: csp.KindEscrowReclaim,
-		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, xpubs, 2, 0),
+		SequencePosition: 1, EligibleGeneration: 1, InstructionKind: csp.KindPayment,
+		AccountHash:   accountHashFor(t, xpubs, 2, 0),
 		FeeReference:  csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		RawUnsignedTx: buf.Bytes(),
-		Inputs: []csp.Input{
-			{Txid: anchor, Vout: 0, ValueSat: uint64(inputValue), Chain: 0, Index: 0},
-			{Txid: escrowOut, Vout: 1, ValueSat: uint64(inputValue), Chain: uint8(escrow.TimeoutChain), Index: escrow.TimeoutIndex, IsEscrow: true},
-		},
-		Escrow:     testEscrow(),
-		PublicKeys: xpubs,
-		Threshold:  2,
-	}
+		Inputs:        []csp.Input{{Txid: anchor, Vout: 0, ValueSat: uint64(inputValue), Chain: 0, Index: 0}},
+		PublicKeys:    xpubs,
+		Threshold:     2,
+	})
 }
 
-// An escrow input is signed against the HTLC script.
+// An escrow input is signed against the HTLC script of its spent escrow terms.
 func TestSignAnEscrowInputCommitsToTheHTLC(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
-	env := escrowProposal(t, xpubs)
+	env := escrowSpendProposal(t, xpubs)
 	pkg := packOf(t, env)
-	inScript := pubkeyOrder(t, escrowScriptOf(t, env))
+	inScript := pubkeyOrder(t, escrowScriptOf(t, env, env.SpentEscrows[0]))
 
 	for i, w := range ws {
-		sigs, err := checkAndSign(op.EscrowReclaim, w, instructionFor(env, pkg), pkg)
+		sigs, err := checkAndSign(op.Pay, w, instructionFor(env, pkg), pkg)
 		require.NoError(t, err, "machine %d", i)
 		require.Len(t, sigs, 2)
 		_, ok := inScript[string(sigs[1].PubKey)]
@@ -504,7 +519,7 @@ func parse(t *testing.T, command op.Command, env csp.Envelope) error {
 func TestParseRefusesAProposalOfAnotherKind(t *testing.T) {
 	_, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
-	for _, command := range []op.Command{op.Consolidate, op.EscrowCreate, op.EscrowReclaim} {
+	for _, command := range []op.Command{op.Consolidate, op.EscrowCreate} {
 		assert.ErrorContains(t, parse(t, command, env), "does not dispatch attempt", "%s", command)
 	}
 	assert.ErrorContains(t, parse(t, op.Prove, env), "does not dispatch attempt")
@@ -527,25 +542,45 @@ func TestParseMatchesPayAndReissueToTheAttempt(t *testing.T) {
 	assert.ErrorContains(t, parse(t, op.Pay, env), "does not dispatch attempt 1")
 }
 
-func TestParseRefusesAPaymentWithAnEscrow(t *testing.T) {
+// A payment carries no escrow terms of its own, whether or not it spends an
+// expired escrow.
+func TestParseRefusesAPaymentWithEscrowTerms(t *testing.T) {
 	_, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 	env.Escrow = testEscrow()
-	assert.ErrorContains(t, parse(t, op.Pay, env), "a payment or consolidation carries an escrow")
+	assert.ErrorContains(t, parse(t, op.Pay, env), "a payment or consolidation carries escrow terms")
 
-	reclaim := escrowProposal(t, xpubs)
-	reclaim.InstructionKind = csp.KindPayment
-	assert.ErrorContains(t, parse(t, op.Pay, reclaim), "a payment or consolidation carries an escrow")
+	spend := escrowSpendProposal(t, xpubs)
+	spend.Escrow = testEscrow()
+	assert.ErrorContains(t, parse(t, op.Pay, spend), "a payment or consolidation carries escrow terms")
 }
 
-func TestParseRefusesAReclaimWithoutAnEscrowInput(t *testing.T) {
-	_, xpubs := fleet(t, 3)
-	env := escrowProposal(t, xpubs)
-	env.Inputs[1].IsEscrow = false
-	assert.ErrorContains(t, parse(t, op.EscrowReclaim, env), "an escrow reclaim spends no escrow")
+// Every kind may spend an expired escrow, and each machine signs it against its
+// HTLC.
+func TestEveryKindMaySpendAnExpiredEscrow(t *testing.T) {
+	ws, xpubs := fleet(t, 3)
+	change := changePkScript(t, xpubs)
+	for name, c := range map[string]struct {
+		command op.Command
+		env     csp.Envelope
+	}{
+		"a payment":          {op.Pay, escrowSpendProposal(t, xpubs)},
+		"an escrow create":   {op.EscrowCreate, withEscrowInput(t, escrowCreateProposal(t, xpubs, 1))},
+		"a consolidation":    {op.Consolidate, withEscrowInput(t, voidProposal(t, xpubs, csp.KindConsolidation, wire.NewTxOut(inputValue, change)))},
+		"a nullified create": {op.Consolidate, withEscrowInput(t, voidProposal(t, xpubs, csp.KindEscrowCreate, wire.NewTxOut(inputValue, change)))},
+	} {
+		pkg := packOf(t, c.env)
+		htlc := pubkeyOrder(t, escrowScriptOf(t, c.env, testEscrow()))
+		escrowInput := len(c.env.Inputs) - 1
+		sigs, err := checkAndSign(c.command, ws[0], instructionFor(c.env, pkg), pkg)
+		require.NoError(t, err, name)
+		require.Len(t, sigs, len(c.env.Inputs), name)
+		_, ok := htlc[string(sigs[escrowInput].PubKey)]
+		assert.True(t, ok, "%s: the escrow input is not signed with a key of its HTLC", name)
+	}
 }
 
-// An escrow create pays into its escrow exactly once and spends no escrow.
+// An escrow create pays into its escrow exactly once.
 func TestParseChecksTheEscrowCreateOutput(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	env := escrowCreateProposal(t, xpubs, 1)
@@ -558,10 +593,6 @@ func TestParseChecksTheEscrowCreateOutput(t *testing.T) {
 		assert.ErrorContains(t, parse(t, op.EscrowCreate, escrowCreateProposal(t, xpubs, n)),
 			"pays into the escrow", "%d escrow outputs", n)
 	}
-
-	reclaim := escrowProposal(t, xpubs)
-	reclaim.InstructionKind = csp.KindEscrowCreate
-	assert.ErrorContains(t, parse(t, op.EscrowCreate, reclaim), "input 1: an escrow create spends an escrow")
 
 	env.Escrow = escrow.Terms{}
 	assert.ErrorContains(t, parse(t, op.EscrowCreate, env), "an escrow create carries no escrow terms")
@@ -716,8 +747,8 @@ func changePkScript(t *testing.T, xpubs [][]byte) []byte {
 const voidNonce = 7
 
 // voidProposal returns a consolidation proposal of the given kind, a nullified
-// escrow operation for an escrow kind: two of the wallet's coins merged after
-// the batch prefix into the given outputs, no escrow and no terms.
+// escrow create for the escrow kind: two of the wallet's coins merged after the
+// batch prefix into the given outputs, no escrow and no terms.
 func voidProposal(t *testing.T, xpubs [][]byte, kind uint8, outputs ...*wire.TxOut) csp.Envelope {
 	t.Helper()
 	tx := wire.NewMsgTx(3)
@@ -740,7 +771,7 @@ func voidProposal(t *testing.T, xpubs [][]byte, kind uint8, outputs ...*wire.TxO
 		ProposerAddress: proposerAddress(),
 		WalletId:        [32]byte{0x01}, SourceId: testBTCSource,
 		SequencePosition: 1, EligibleGeneration: 1, InstructionKind: kind, Attempt: 1, Nonce: voidNonce,
-		WalletRegistry: testRegistry, AccountHash: accountHashFor(t, xpubs, 2, 0),
+		AccountHash:   accountHashFor(t, xpubs, 2, 0),
 		FeeReference:  csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		RawUnsignedTx: buf.Bytes(),
 		Inputs:        inputs,
@@ -749,54 +780,45 @@ func voidProposal(t *testing.T, xpubs [][]byte, kind uint8, outputs ...*wire.TxO
 	}
 }
 
-// A nullified escrow create or reclaim is dispatched under Consolidate while
-// its envelope keeps the escrow's kind; it is signed as the consolidation it
-// is, and only in that shape.
+// A nullified escrow create is dispatched under Consolidate while its envelope
+// keeps the escrow's kind; it is signed as the consolidation it is, and only in
+// that shape.
 func TestParseSignsANullifiedEscrowUnderConsolidate(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	change := changePkScript(t, xpubs)
 	elsewhere := []byte{0x00, 0x14, 0x01}
-	for _, kind := range []uint8{csp.KindEscrowCreate, csp.KindEscrowReclaim} {
-		env := voidProposal(t, xpubs, kind, wire.NewTxOut(inputValue-20_000, change))
-		pkg := packOf(t, env)
-		sigs, err := checkAndSign(op.Consolidate, ws[0], instructionFor(env, pkg), pkg)
-		require.NoError(t, err, "kind %d", kind)
-		require.Len(t, sigs, 2)
+	kind := csp.KindEscrowCreate
+	env := voidProposal(t, xpubs, kind, wire.NewTxOut(inputValue-20_000, change))
+	pkg := packOf(t, env)
+	sigs, err := checkAndSign(op.Consolidate, ws[0], instructionFor(env, pkg), pkg)
+	require.NoError(t, err)
+	require.Len(t, sigs, 2)
 
-		// Under its own command the void is judged as the escrow it is not.
-		escrowCommand := op.EscrowCreate
-		if kind == csp.KindEscrowReclaim {
-			escrowCommand = op.EscrowReclaim
-		}
-		assert.Error(t, parse(t, escrowCommand, env), "kind %d", kind)
+	// Under its own command the void is judged as the escrow it is not.
+	assert.Error(t, parse(t, op.EscrowCreate, env))
 
-		for name, c := range map[string]struct {
-			env  csp.Envelope
-			want string
-		}{
-			"pays elsewhere": {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, elsewhere)), "not this wallet's change address"},
-			"pays no change": {voidProposal(t, xpubs, kind), "creates no output for the wallet"},
-			"splits a coin":  {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, change)), "is not a consolidation"},
-		} {
-			assert.ErrorContains(t, parse(t, op.Consolidate, c.env), c.want, "kind %d: %s", kind, name)
-		}
-
-		withTerms := env
-		withTerms.Escrow = testEscrow()
-		assert.ErrorContains(t, parse(t, op.Consolidate, withTerms), "carries an escrow", "kind %d", kind)
-
-		withPayments := env
-		withPayments.PaymentCount = 1
-		assert.ErrorContains(t, parse(t, op.Consolidate, withPayments), "declares 1 payments", "kind %d", kind)
+	for name, c := range map[string]struct {
+		env  csp.Envelope
+		want string
+	}{
+		"pays elsewhere": {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, elsewhere)), "not this wallet's change address"},
+		"pays no change": {voidProposal(t, xpubs, kind), "creates no output for the wallet"},
+		"splits a coin":  {voidProposal(t, xpubs, kind, wire.NewTxOut(1_000, change), wire.NewTxOut(1_000, change)), "is not a consolidation"},
+	} {
+		assert.ErrorContains(t, parse(t, op.Consolidate, c.env), c.want, name)
 	}
 
-	// A reclaim that still spends its escrow is not a void.
-	reclaim := escrowProposal(t, xpubs)
-	assert.ErrorContains(t, parse(t, op.Consolidate, reclaim), "carries an escrow")
+	withTerms := env
+	withTerms.Escrow = testEscrow()
+	assert.ErrorContains(t, parse(t, op.Consolidate, withTerms), "carries escrow terms")
+
+	withPayments := env
+	withPayments.PaymentCount = 1
+	assert.ErrorContains(t, parse(t, op.Consolidate, withPayments), "declares 1 payments")
 
 	// Consolidate does not accept a payment.
-	env, _, _, _ := proposal(t, twoOfThree(xpubs))
-	assert.ErrorContains(t, parse(t, op.Consolidate, env), "does not dispatch attempt")
+	payment, _, _, _ := proposal(t, twoOfThree(xpubs))
+	assert.ErrorContains(t, parse(t, op.Consolidate, payment), "does not dispatch attempt")
 }
 
 // withTx returns env with its transaction changed by edit.
@@ -810,7 +832,7 @@ func withTx(t *testing.T, env csp.Envelope, edit func(*wire.MsgTx)) csp.Envelope
 	return env
 }
 
-// A consolidation, and a nullified escrow operation signed as one, opens with
+// A consolidation, and a nullified escrow create signed as one, opens with
 // the batch prefix and pays only the account's change address. Its anchor
 // output holds exactly account.MinAnchorValueSat and its fee-bump output at
 // most batch.P2AValueSat.
@@ -851,13 +873,13 @@ func TestParseChecksAConsolidationsOutputs(t *testing.T) {
 func TestSignAnEscrowExpiringAfter2038(t *testing.T) {
 	ws, xpubs := fleet(t, 3)
 	for _, expiresAt := range []uint64{0x80000000, 0xFFFFFFFF} {
-		env := escrowProposal(t, xpubs)
-		env.Escrow.ExpiresAt = expiresAt
+		env := escrowSpendProposal(t, xpubs)
+		env.SpentEscrows[0].ExpiresAt = expiresAt
 		pkg := packOf(t, env)
-		sigs, err := checkAndSign(op.EscrowReclaim, ws[0], instructionFor(env, pkg), pkg)
+		sigs, err := checkAndSign(op.Pay, ws[0], instructionFor(env, pkg), pkg)
 		require.NoError(t, err, "expiry %#x", expiresAt)
 		require.Len(t, sigs, 2)
-		_, ok := pubkeyOrder(t, escrowScriptOf(t, env))[string(sigs[1].PubKey)]
+		_, ok := pubkeyOrder(t, escrowScriptOf(t, env, env.SpentEscrows[0]))[string(sigs[1].PubKey)]
 		assert.True(t, ok)
 	}
 }

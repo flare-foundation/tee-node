@@ -47,7 +47,7 @@ func constraints(opType, opCommand common.Hash) (sizeConstraint, error) {
 		return sizeConstraint{}, errors.New("non instruction opCommand")
 	case op.KeyDataProviderRestore, op.KeyDataProviderRestoreTest:
 		return restore, nil
-	case op.Pay, op.Reissue, op.EscrowCreate, op.EscrowReclaim, op.Consolidate:
+	case op.Pay, op.Reissue, op.EscrowCreate, op.Consolidate:
 		if op.HashToOPType(opType) == op.BTC {
 			return btcProposal, nil
 		}

@@ -917,7 +917,7 @@ func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 		ProposerAddress: crypto.PubkeyToAddress(proposer.PublicKey),
 		WalletId:        walletID, SourceId: utils.ToHash("testBTC"),
 		SequencePosition: 1, EligibleGeneration: 1, PaymentCount: 1,
-		WalletRegistry: common.Address{0x0e}, AccountHash: testutils.BTCAccountHash(t, utils.ToHash("testBTC"), signers, 2),
+		AccountHash:   testutils.BTCAccountHash(t, utils.ToHash("testBTC"), signers, 2),
 		FeeReference:  csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
 		RawUnsignedTx: buf.Bytes(),
 		Inputs:        []csp.Input{{Txid: prevTxid, ValueSat: 20_000}},

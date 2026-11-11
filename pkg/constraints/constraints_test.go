@@ -46,7 +46,7 @@ func TestConstraints(t *testing.T) {
 	})
 
 	t.Run("payment size follows the opType", func(t *testing.T) {
-		for _, oc := range []op.Command{op.Pay, op.Reissue, op.EscrowCreate, op.EscrowReclaim, op.Consolidate} {
+		for _, oc := range []op.Command{op.Pay, op.Reissue, op.EscrowCreate, op.Consolidate} {
 			got, err := constraints(op.BTC.Hash(), oc.Hash())
 			assert.NoError(t, err)
 			assert.Equal(t, btcProposal, got, "a bitcoin %s has no room for its envelope", oc)
