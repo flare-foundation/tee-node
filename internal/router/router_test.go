@@ -28,6 +28,7 @@ import (
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 	"github.com/flare-foundation/fcc-node/pkg/wallets"
 	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/batch"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 	cwallet "github.com/flare-foundation/go-flare-common/pkg/tee/structs/wallet"
@@ -908,21 +909,20 @@ func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 	tx := wire.NewMsgTx(3)
 	tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&prevTxid, 0), nil, nil))
 	tx.AddTxOut(wire.NewTxOut(10_000, []byte{0x00, 0x14, 0x01}))
+	tx.AddTxOut(wire.NewTxOut(batch.P2AValueSat, batch.P2AScript()))
+	tx.AddTxOut(wire.NewTxOut(0, batch.NonceScript(0)))
 	var buf bytes.Buffer
 	require.NoError(t, tx.SerializeNoWitness(&buf))
 
 	proposer, err := crypto.GenerateKey()
 	require.NoError(t, err)
 	env := csp.Envelope{
-		ProposerAddress: crypto.PubkeyToAddress(proposer.PublicKey),
-		WalletId:        walletID, SourceId: utils.ToHash("testBTC"),
-		SequencePosition: 1, EligibleGeneration: 1, PaymentCount: 1,
-		AccountHash:   testutils.BTCAccountHash(t, utils.ToHash("testBTC"), signers, 2),
-		FeeReference:  csp.FeeReference{BlockHash: [32]byte{0xfe}, Height: 1, RateSatPerKvB: 1_000},
-		RawUnsignedTx: buf.Bytes(),
-		Inputs:        []csp.Input{{Txid: prevTxid, ValueSat: 20_000}},
-		PublicKeys:    signers,
-		Threshold:     2,
+		EligibleGeneration: 1, PaymentCount: 1,
+		BlockReference: csp.BlockReference{BlockHash: [32]byte{0xfe}, Height: 1, MedianTimePast: 1_750_000_000, RateSatPerKvB: 1_000},
+		RawUnsignedTx:  buf.Bytes(),
+		Inputs:         []csp.Input{{ValueSat: 20_000}},
+		PublicKeys:     signers,
+		Threshold:      2,
 	}
 	raw, err := env.Encode()
 	require.NoError(t, err)
@@ -932,14 +932,17 @@ func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
 	require.NoError(t, err)
 	pkg := append(raw, sig...)
 
+	commitment, err := env.ChainCommitmentHash()
+	require.NoError(t, err)
 	original, err := csp.Instruction{
 		TeeIdKeyIdPairs:     []walletpayments.TeeIdKeyIdPair{{TeeId: teeNode.TeeID(), KeyId: keyID}},
 		WalletId:            walletID,
-		SourceId:            env.SourceId,
-		AccountHash:         env.AccountHash,
-		SequencePosition:    env.SequencePosition,
+		SourceId:            utils.ToHash("testBTC"),
+		AccountHash:         testutils.BTCAccountHash(t, utils.ToHash("testBTC"), signers, 2),
+		SequencePosition:    1,
 		PackageHash:         crypto.Keccak256Hash(pkg),
-		ChainCommitmentHash: env.ChainCommitmentHash(),
+		ChainCommitmentHash: commitment,
+		Proposer:            crypto.PubkeyToAddress(proposer.PublicKey),
 	}.Encode()
 	require.NoError(t, err)
 

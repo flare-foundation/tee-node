@@ -28,18 +28,17 @@ type Proposal struct {
 	params       *chaincfg.Params
 	accountXpubs [][]byte
 	threshold    int
-	// kind is the kind of transaction signed, the one the command dispatches.
-	// It is the envelope's InstructionKind except for a nullified escrow
-	// create, which keeps its escrow kind and is signed as a consolidation.
+	// kind is the kind of transaction signed, which the command determines
+	// (csp.SignedKindOf).
 	kind uint8
 	// scripts are the inputs' witness scripts and signer keys.
 	scripts []csp.InputScript
 }
 
 // ParseProposal binds a proposal package to its finalized instruction and
-// returns the proposal it carries. It checks everything that does not depend on
-// a signing key, including that the proposal is of the kind the command
-// dispatches; CheckProposal checks the key.
+// returns the proposal it carries, checked as the kind of transaction the
+// command signs. It checks everything that does not depend on a signing key;
+// CheckProposal checks the key.
 func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainID uint64) (*Proposal, error) {
 	// Bind the package to the finalized instruction. Decoding validates the
 	// signing set.
@@ -47,7 +46,7 @@ func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainI
 	if err != nil {
 		return nil, err
 	}
-	kind, err := checkCommand(command, env)
+	kind, err := csp.SignedKindOf(command, instr.Attempt)
 	if err != nil {
 		return nil, err
 	}
@@ -83,8 +82,14 @@ func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainI
 		threshold:    int(env.Threshold),
 		kind:         kind,
 	}
-	if err := p.checkAccount(instr.SourceId, instr.AccountHash); err != nil {
+	// Every key of the signing set is held to the account the chain names, not
+	// only this machine's.
+	named, err := env.NamesAccount(instr.SourceId, instr.AccountHash)
+	if err != nil {
 		return nil, err
+	}
+	if !named {
+		return nil, errors.New("the envelope's signing keys do not derive the account the instruction names")
 	}
 	// Every input's witness script, an escrow input's included. Public
 	// derivation refuses a hardened address index.
@@ -95,57 +100,6 @@ func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainI
 		return nil, err
 	}
 	return p, nil
-}
-
-// checkCommand checks that the command is one the channel dispatches the
-// envelope's attempt under (csp.OpCommandOf), and returns the kind of
-// transaction signed. A nullified escrow create keeps its escrow kind and is
-// dispatched under Consolidate; it is signed as the consolidation its
-// transaction is.
-func checkCommand(command op.Command, env csp.Envelope) (uint8, error) {
-	plain, err := csp.OpCommandOf(env.InstructionKind, false, env.Attempt)
-	if err != nil {
-		return 0, err
-	}
-	nullified, err := csp.OpCommandOf(env.InstructionKind, true, env.Attempt)
-	if err != nil {
-		return 0, err
-	}
-	if command == plain {
-		return env.InstructionKind, nil
-	}
-	if command == nullified {
-		return csp.KindConsolidation, nil
-	}
-	return 0, fmt.Errorf("%s does not dispatch attempt %d of an instruction of kind %d, which is dispatched under %s",
-		command, env.Attempt, env.InstructionKind, plain)
-}
-
-// checkAccount checks that the envelope's keys, threshold and account index
-// derive the account the instruction names: the account's address, its anchor
-// at external index 0, must hash to accountHash with sourceID. This holds every
-// key of the signing set to the chain, not only this machine's.
-func (p *Proposal) checkAccount(sourceID, accountHash [32]byte) error {
-	script, _, err := account.DeriveScript(p.accountXpubs, p.threshold, account.External, 0, p.params)
-	if err != nil {
-		return fmt.Errorf("deriving the account address: %w", err)
-	}
-	nets, err := account.NetworksForCoinType(p.coin)
-	if err != nil {
-		return err
-	}
-	// The keys name only the coin; the account's address may be encoded for
-	// any network of it.
-	for _, net := range nets {
-		a, err := utils.P2WSHAddress(script, net)
-		if err != nil {
-			return fmt.Errorf("encoding the account address: %w", err)
-		}
-		if csp.AccountHashOf(sourceID, a.EncodeAddress()) == accountHash {
-			return nil
-		}
-	}
-	return errors.New("the envelope's signing keys do not derive the account the instruction names")
 }
 
 // checkKind checks the transaction against the kind signed: an escrow create
@@ -194,13 +148,17 @@ func (p *Proposal) checkEscrowOutput() error {
 }
 
 // checkConsolidation checks a consolidation, which a nullified escrow create's
-// transaction also is: it opens with the batch prefix for the
-// envelope's anchor and nonce (csp.CheckPrefix) and merges the wallet's coins
-// into its change address (csp.CheckConsolidation). The verifiers judge it by
-// the same functions.
+// transaction also is: it opens with the batch prefix for the lane its
+// commitment names (csp.CheckPrefix) and merges the wallet's coins into its
+// change address (csp.CheckConsolidation). The verifiers judge it by the same
+// functions.
 func (p *Proposal) checkConsolidation() error {
 	env := p.env
-	anchor, err := p.pkScriptAt(account.External, env.AnchorIndex)
+	c, err := env.Commitment()
+	if err != nil {
+		return err
+	}
+	anchor, err := p.pkScriptAt(account.External, c.AnchorIndex)
 	if err != nil {
 		return err
 	}
@@ -209,7 +167,7 @@ func (p *Proposal) checkConsolidation() error {
 		return err
 	}
 	outputs := batch.FromMsgTx(p.tx)
-	if err := csp.CheckPrefix(outputs, anchor, env.Nonce); err != nil {
+	if err := csp.CheckPrefix(outputs, anchor, c.Nonce); err != nil {
 		return err
 	}
 	return csp.CheckConsolidation(env, outputs, change)
