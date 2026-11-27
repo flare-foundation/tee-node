@@ -243,7 +243,8 @@ func requireTwoMachinesSatisfyTheScript(t *testing.T, ws []machine, env csp.Enve
 	}
 	sortByPos(contributions)
 
-	witness := wire.TxWitness{nil} // CHECKMULTISIG's off-by-one dummy
+	// The CHECKMULTISIG off-by-one dummy, two signatures and the witness script.
+	witness := make(wire.TxWitness, 1, 4)
 	for _, c := range contributions[:2] {
 		witness = append(witness, append(append([]byte{}, c.sig...), byte(txscript.SigHashAll)))
 	}
