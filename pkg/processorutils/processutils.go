@@ -89,25 +89,25 @@ func opOf(a *types.Action) types.OpID {
 
 // Invalid creates action result for invalid action.
 func Invalid(a *types.Action, err error) types.ActionResult {
-	id := opOf(a)
-	return types.ActionResult{
-		ID:            a.Data.ID,
-		SubmissionTag: a.Data.SubmissionTag,
-		Status:        0,
-		Version:       settings.EncodingVersion,
-		Log:           err.Error(),
-		OPType:        id.OPType,
-		OPCommand:     id.OPCommand,
-	}
+	return errResult(a, 0, err)
 }
 
 // DeadlineExceeded creates an action result indicating the extension timed out.
 func DeadlineExceeded(a *types.Action, err error) types.ActionResult {
+	return errResult(a, 3, err)
+}
+
+// Duplicate creates action result for a repeated instruction action.
+func Duplicate(a *types.Action, err error) types.ActionResult {
+	return errResult(a, types.StatusDuplicate, err)
+}
+
+func errResult(a *types.Action, status uint8, err error) types.ActionResult {
 	id := opOf(a)
 	return types.ActionResult{
 		ID:            a.Data.ID,
 		SubmissionTag: a.Data.SubmissionTag,
-		Status:        3,
+		Status:        status,
 		Version:       settings.EncodingVersion,
 		Log:           err.Error(),
 		OPType:        id.OPType,

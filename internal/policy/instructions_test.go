@@ -38,6 +38,19 @@ func TestRecordInstructionOncePerTag(t *testing.T) {
 	require.ErrorContains(t, storage.RecordInstruction(testEpochID1, id, types.Threshold), "already accepted with submission tag threshold")
 }
 
+func TestRecordInstructionDuplicateError(t *testing.T) {
+	storage, _ := setupTestStorage(t)
+	id := randomID(t)
+
+	require.NotErrorIs(t, storage.RecordInstruction(testEpochID1, id, types.End), policy.ErrDuplicateInstruction)
+
+	require.NoError(t, storage.RecordInstruction(testEpochID1, id, types.Threshold))
+	require.ErrorIs(t, storage.RecordInstruction(testEpochID1, id, types.Threshold), policy.ErrDuplicateInstruction)
+
+	require.NoError(t, storage.RecordInstruction(testEpochID1, id, types.End))
+	require.ErrorIs(t, storage.RecordInstruction(testEpochID1, id, types.End), policy.ErrDuplicateInstruction)
+}
+
 func TestRecordInstructionEndNeedsThreshold(t *testing.T) {
 	storage, _ := setupTestStorage(t)
 	id := randomID(t)

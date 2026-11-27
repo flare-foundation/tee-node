@@ -1,12 +1,17 @@
 package policy
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/flare-foundation/fcc-node/pkg/types"
 )
+
+// ErrDuplicateInstruction is returned for an instruction ID already accepted
+// with the same submission tag.
+var ErrDuplicateInstruction = errors.New("duplicate instruction")
 
 // acceptedInstructions records the instructions accepted by the node, so that
 // an instruction ID is accepted once with the Threshold tag and then once with
@@ -51,13 +56,13 @@ func (ai *acceptedInstructions) record(epochID uint32, id common.Hash, tag types
 
 	switch {
 	case tag == types.Threshold && records != nil:
-		return fmt.Errorf("instruction %s already accepted with submission tag %s", id.Hex(), types.Threshold)
+		return fmt.Errorf("%w: %s already accepted with submission tag %s", ErrDuplicateInstruction, id.Hex(), types.Threshold)
 	case tag == types.Threshold:
 		epochRecords[id] = false
 	case records == nil:
 		return fmt.Errorf("instruction %s not accepted with submission tag %s", id.Hex(), types.Threshold)
 	case ended:
-		return fmt.Errorf("instruction %s already accepted with submission tag %s", id.Hex(), types.End)
+		return fmt.Errorf("%w: %s already accepted with submission tag %s", ErrDuplicateInstruction, id.Hex(), types.End)
 	default:
 		records[id] = true
 	}
