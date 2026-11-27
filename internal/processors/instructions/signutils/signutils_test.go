@@ -366,7 +366,7 @@ func TestSignXRPLPaymentRejectsZeroAccountRecipient(t *testing.T) {
 	proxyMux, _ := startMockResultServer(t)
 	proc := signutils.NewProcessor(setup.testNode, setup.wStorage, proxyMux)
 	instr := setup.buildXRPLPaymentTo(t, "rrrrrrrrrrrrrrrrrrrrrhoLvTp",
-		[]payments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
+		[]walletpayments.TeeIdKeyIdPair{{TeeId: setup.teeID, KeyId: 1}}, nil, 0, nil)
 
 	_, _, err := proc.SignXRPLPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
 	require.ErrorContains(t, err, "destination is the zero account")
@@ -627,7 +627,7 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 	tx := wire.NewMsgTx(3)
 	tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&prevTxid, 0), nil, nil))
 	tx.AddTxOut(wire.NewTxOut(10_000, []byte{0x00, 0x14, 0x01}))
-	tx.AddTxOut(wire.NewTxOut(batch.P2AValueSat, batch.P2AScript()))
+	tx.AddTxOut(wire.NewTxOut(batch.P2AValue(batch.MinDustRelayFeeSatPerKvB), batch.P2AScript()))
 	tx.AddTxOut(wire.NewTxOut(0, batch.NonceScript(0)))
 	var buf bytes.Buffer
 	require.NoError(t, tx.SerializeNoWitness(&buf))
@@ -646,7 +646,7 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 	require.NoError(t, err)
 	chainID, err := s.testNode.ChainID()
 	require.NoError(t, err)
-	h, err := env.Hash(chainID)
+	h, err := env.SignHash(chainID)
 	require.NoError(t, err)
 	sig, err := crypto.Sign(accounts.TextHash(h[:]), proposer)
 	require.NoError(t, err)

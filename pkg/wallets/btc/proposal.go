@@ -22,14 +22,14 @@ import (
 // Proposal is a proposed transaction bound to its finalized instruction by
 // ParseProposal.
 type Proposal struct {
-	env          csp.Envelope
-	tx           *wire.MsgTx
-	coin         uint32
-	params       *chaincfg.Params
-	accountXpubs [][]byte
-	threshold    int
-	// kind is the kind of transaction signed, which the command determines
-	// (csp.SignedKindOf).
+	env    csp.Envelope
+	tx     *wire.MsgTx
+	coin   uint32
+	params *chaincfg.Params
+	// acct is the signing set's keys at the envelope's account index.
+	acct      *account.AccountKeySet
+	threshold int
+	// kind is the kind of transaction signed
 	kind uint8
 	// scripts are the inputs' witness scripts and signer keys.
 	scripts []csp.InputScript
@@ -41,7 +41,8 @@ type Proposal struct {
 // CheckProposal checks the key.
 func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainID uint64) (*Proposal, error) {
 	// Bind the package to the finalized instruction. Decoding validates the
-	// signing set.
+	// signing set, and binding holds every key of it to the account the chain
+	// names.
 	env, err := instr.BindPackage(raw, chainID)
 	if err != nil {
 		return nil, err
@@ -69,27 +70,22 @@ func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainI
 		return nil, err
 	}
 
-	accountXpubs, err := account.DeriveAccountXpubs(env.PublicKeys, env.AccountIndex, params)
+	wallet, err := account.NewWalletKeySet(env.PublicKeys, env.Threshold, params)
 	if err != nil {
-		return nil, fmt.Errorf("deriving account xpubs: %w", err)
+		return nil, fmt.Errorf("validating the signing set: %w", err)
+	}
+	acct, err := wallet.AccountKeySet(env.AccountIndex)
+	if err != nil {
+		return nil, fmt.Errorf("deriving the account keys: %w", err)
 	}
 	p := &Proposal{
-		env:          env,
-		tx:           tx,
-		coin:         coin,
-		params:       params,
-		accountXpubs: accountXpubs,
-		threshold:    int(env.Threshold),
-		kind:         kind,
-	}
-	// Every key of the signing set is held to the account the chain names, not
-	// only this machine's.
-	named, err := env.NamesAccount(instr.SourceId, instr.AccountHash)
-	if err != nil {
-		return nil, err
-	}
-	if !named {
-		return nil, errors.New("the envelope's signing keys do not derive the account the instruction names")
+		env:       env,
+		tx:        tx,
+		coin:      coin,
+		params:    params,
+		acct:      acct,
+		threshold: int(env.Threshold),
+		kind:      kind,
 	}
 	// Every input's witness script, an escrow input's included. Public
 	// derivation refuses a hardened address index.
@@ -149,9 +145,10 @@ func (p *Proposal) checkEscrowOutput() error {
 
 // checkConsolidation checks a consolidation, which a nullified escrow create's
 // transaction also is: it opens with the batch prefix for the lane its
-// commitment names (csp.CheckPrefix) and merges the wallet's coins into its
-// change address (csp.CheckConsolidation). The verifiers judge it by the same
-// functions.
+// commitment names (batch.CheckPrefixLayout) and merges the wallet's coins into
+// its change address (csp.CheckConsolidation). Like the fee, the fee-bump
+// output's value is not bounded: both depend on governed parameters the
+// instruction does not carry.
 func (p *Proposal) checkConsolidation() error {
 	env := p.env
 	c, err := env.Commitment()
@@ -167,7 +164,7 @@ func (p *Proposal) checkConsolidation() error {
 		return err
 	}
 	outputs := batch.FromMsgTx(p.tx)
-	if err := csp.CheckPrefix(outputs, anchor, c.Nonce); err != nil {
+	if err := batch.CheckPrefixLayout(outputs, anchor, c.Nonce); err != nil {
 		return err
 	}
 	return csp.CheckConsolidation(env, outputs, change)
@@ -176,7 +173,7 @@ func (p *Proposal) checkConsolidation() error {
 // pkScriptAt returns the scriptPubKey of the account's k-of-n at the given
 // coordinates.
 func (p *Proposal) pkScriptAt(chain account.Chain, index uint32) ([]byte, error) {
-	script, _, err := account.DeriveScript(p.accountXpubs, p.threshold, chain, index, p.params)
+	script, _, err := p.acct.Script(chain, index)
 	if err != nil {
 		return nil, fmt.Errorf("deriving the script at %d/%d: %w", chain, index, err)
 	}

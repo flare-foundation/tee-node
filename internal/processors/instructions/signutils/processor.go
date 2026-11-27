@@ -213,7 +213,7 @@ func (p *Processor) SignBTCPayment(
 		return nil, nil, errors.New("no proposal envelope was attached to the instruction")
 	}
 	teeID := p.TeeID()
-	keyIDs := instr.KeysFor(teeID)
+	keyIDs := instr.KeyIDsFor(teeID)
 	if len(keyIDs) == 0 {
 		return nil, nil, errors.New("no keys for signing")
 	}

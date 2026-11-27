@@ -358,11 +358,15 @@ func BTCAccountHash(t *testing.T, sourceID [32]byte, signers [][]byte, threshold
 	env := csp.Envelope{PublicKeys: signers}
 	params, err := env.KeyParams()
 	require.NoError(t, err)
-	acct, err := account.DeriveAccountXpubs(env.PublicKeys, 0, params)
+	keySet, err := account.NewWalletKeySet(env.PublicKeys, threshold, params)
 	require.NoError(t, err)
-	script, _, err := account.DeriveScript(acct, int(threshold), account.External, 0, params)
+	acct, err := keySet.AccountKeySet(0)
+	require.NoError(t, err)
+	script, _, err := acct.Script(account.External, 0)
 	require.NoError(t, err)
 	addr, err := btcutils.P2WSHAddress(script, params)
 	require.NoError(t, err)
-	return csp.AccountHashOf(sourceID, addr.EncodeAddress())
+	h, err := walletpayments.AccountHash(sourceID, addr.EncodeAddress())
+	require.NoError(t, err)
+	return h
 }

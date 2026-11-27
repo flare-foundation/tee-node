@@ -24,6 +24,7 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/btc/escrow"
 	"github.com/flare-foundation/go-flare-common/pkg/btc/multisig"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/walletpayments"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -64,10 +65,11 @@ func keyParamsOf(t *testing.T, keys [][]byte) *chaincfg.Params {
 func witnessScriptFor(t *testing.T, xpubs [][]byte, threshold uint64, accountIndex uint32, chain uint8, index uint32) []byte {
 	t.Helper()
 	params := keyParamsOf(t, xpubs)
-	env := csp.Envelope{PublicKeys: xpubs}
-	acct, err := account.DeriveAccountXpubs(env.PublicKeys, accountIndex, params)
+	wallet, err := account.NewWalletKeySet(xpubs, threshold, params)
 	require.NoError(t, err)
-	script, _, err := account.DeriveScript(acct, int(threshold), account.Chain(chain), index, params)
+	acct, err := wallet.AccountKeySet(accountIndex)
+	require.NoError(t, err)
+	script, _, err := acct.Script(account.Chain(chain), index)
 	require.NoError(t, err)
 	return script
 }
@@ -102,7 +104,15 @@ func accountAddressOn(t *testing.T, xpubs [][]byte, threshold uint64, account ui
 // keccak256(abi.encode(sourceId, accountAddress)).
 func accountHashFor(t *testing.T, xpubs [][]byte, threshold uint64, account uint32) [32]byte {
 	t.Helper()
-	return csp.AccountHashOf(testBTCSource, accountAddressOn(t, xpubs, threshold, account, keyParamsOf(t, xpubs)))
+	return accountHashOf(t, accountAddressOn(t, xpubs, threshold, account, keyParamsOf(t, xpubs)))
+}
+
+// accountHashOf returns the hash of accountAddress under testBTCSource.
+func accountHashOf(t *testing.T, accountAddress string) [32]byte {
+	t.Helper()
+	h, err := walletpayments.AccountHash(testBTCSource, accountAddress)
+	require.NoError(t, err)
+	return h
 }
 
 // testNonce is the nonce of the test transactions.
@@ -116,7 +126,7 @@ var testReference = csp.BlockReference{BlockHash: [32]byte{0xfe}, Height: 1, Med
 func addPrefix(t *testing.T, tx *wire.MsgTx, xpubs [][]byte, lane uint32) {
 	t.Helper()
 	tx.AddTxOut(wire.NewTxOut(account.MinAnchorValueSat, p2wsh(t, witnessScriptFor(t, xpubs, 2, 0, 0, lane))))
-	tx.AddTxOut(wire.NewTxOut(batch.P2AValueSat, batch.P2AScript()))
+	tx.AddTxOut(wire.NewTxOut(batch.P2AValue(batch.MinDustRelayFeeSatPerKvB), batch.P2AScript()))
 	tx.AddTxOut(wire.NewTxOut(0, batch.NonceScript(testNonce)))
 }
 
@@ -176,7 +186,7 @@ func packOf(t *testing.T, e csp.Envelope) []byte {
 	t.Helper()
 	raw, err := e.Encode()
 	require.NoError(t, err)
-	h, err := e.Hash(testChainID)
+	h, err := e.SignHash(testChainID)
 	require.NoError(t, err)
 	sig, err := crypto.Sign(accounts.TextHash(h[:]), proposerKey)
 	require.NoError(t, err)
@@ -322,7 +332,7 @@ func TestSignRefusesANonCanonicalEnvelope(t *testing.T) {
 
 	raw, err := env.Encode()
 	require.NoError(t, err)
-	h, err := env.Hash(testChainID)
+	h, err := env.SignHash(testChainID)
 	require.NoError(t, err)
 	sig, err := crypto.Sign(accounts.TextHash(h[:]), proposerKey)
 	require.NoError(t, err)
@@ -723,7 +733,7 @@ func TestParseHoldsTheSigningSetToTheAccount(t *testing.T) {
 
 	// Registered on regtest, which shares the test coin with testnet.
 	env, pkg, instr, _ := proposal(t, twoOfThree(xpubs))
-	instr.AccountHash = csp.AccountHashOf(testBTCSource, accountAddressOn(t, xpubs, 2, 0, &chaincfg.RegressionNetParams))
+	instr.AccountHash = accountHashOf(t, accountAddressOn(t, xpubs, 2, 0, &chaincfg.RegressionNetParams))
 	_, err := checkAndSign(op.Pay, ws[0], instr, pkg)
 	require.NoError(t, err)
 
@@ -731,20 +741,20 @@ func TestParseHoldsTheSigningSetToTheAccount(t *testing.T) {
 	// named under the wallet's own account.
 	wallet := accountHashFor(t, xpubs, 2, 0)
 	forged, _, _, _ := proposal(t, twoOfThree([][]byte{xpubs[0], xpubs[1], outsider[0]}))
-	assert.ErrorContains(t, parse(t, op.Pay, forged, named(wallet)), "do not derive the account the instruction names")
+	assert.ErrorIs(t, parse(t, op.Pay, forged, named(wallet)), csp.ErrAccountMismatch)
 
 	// The wallet's keys under another account index.
 	other := env
 	other.AccountIndex = 1
-	assert.ErrorContains(t, parse(t, op.Pay, other, named(wallet)), "do not derive the account the instruction names")
+	assert.ErrorIs(t, parse(t, op.Pay, other, named(wallet)), csp.ErrAccountMismatch)
 
 	// The same address under another source.
-	assert.ErrorContains(t, parse(t, op.Pay, env, func(i *csp.Instruction) { i.SourceId = utils.ToHash("BTC") }),
-		"do not derive the account the instruction names")
+	assert.ErrorIs(t, parse(t, op.Pay, env, func(i *csp.Instruction) { i.SourceId = utils.ToHash("BTC") }),
+		csp.ErrAccountMismatch)
 
 	// A mainnet address does not name a test account.
-	mainnet := csp.AccountHashOf(testBTCSource, accountAddressOn(t, xpubs, 2, 0, &chaincfg.MainNetParams))
-	assert.ErrorContains(t, parse(t, op.Pay, env, named(mainnet)), "do not derive the account the instruction names")
+	mainnet := accountHashOf(t, accountAddressOn(t, xpubs, 2, 0, &chaincfg.MainNetParams))
+	assert.ErrorIs(t, parse(t, op.Pay, env, named(mainnet)), csp.ErrAccountMismatch)
 }
 
 // changePkScript returns the account's change scriptPubKey (1/0).
@@ -833,15 +843,16 @@ func withTx(t *testing.T, env csp.Envelope, edit func(*wire.MsgTx)) csp.Envelope
 
 // A consolidation opens with the batch prefix of its lane and pays only the
 // account's change address. Its anchor output holds exactly
-// account.MinAnchorValueSat and its fee-bump output at most batch.P2AValueSat.
+// account.MinAnchorValueSat, and its fee-bump output pays the P2A script
+// whatever value it holds.
 func TestParseChecksAConsolidationsOutputs(t *testing.T) {
 	_, xpubs := fleet(t, 3)
 	change := changePkScript(t, xpubs)
 	env := consolidationProposal(t, xpubs, wire.NewTxOut(inputValue-20_000, change))
 	require.NoError(t, parse(t, op.Consolidate, env))
-	for _, v := range []int64{0, batch.P2AValueSat - 1} {
-		below := withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[1].Value = v })
-		require.NoError(t, parse(t, op.Consolidate, below), "fee-bump value %d", v)
+	for _, v := range []int64{0, batch.P2AValue(batch.MinDustRelayFeeSatPerKvB) + 1} {
+		feeBump := withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[1].Value = v })
+		require.NoError(t, parse(t, op.Consolidate, feeBump), "fee-bump value %d", v)
 	}
 
 	otherLane := env
@@ -856,7 +867,7 @@ func TestParseChecksAConsolidationsOutputs(t *testing.T) {
 		"another lane":   {otherLane, "output[0] does not pay the anchor"},
 		"anchor value": {withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[0].Value = account.MinAnchorValueSat + 1 }),
 			"the anchor value is"},
-		"fee-bump value": {withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[1].Value = batch.P2AValueSat + 1 }), batch.ErrFeeBumpOutput.Error()},
+		"no fee-bump output": {withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[1].PkScript = change }), batch.ErrFeeBumpOutput.Error()},
 		"a payment group": {withTx(t, env, func(tx *wire.MsgTx) {
 			tx.TxOut = append(tx.TxOut[:3], wire.NewTxOut(0, batch.ReferenceScript([32]byte{0x01})), tx.TxOut[3])
 		}), "not this wallet's change address"},
