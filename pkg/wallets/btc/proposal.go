@@ -27,8 +27,7 @@ type Proposal struct {
 	coin   uint32
 	params *chaincfg.Params
 	// acct is the signing set's keys at the envelope's account index.
-	acct      *account.AccountKeySet
-	threshold int
+	acct *account.AccountKeySet
 	// kind is the kind of transaction signed
 	kind uint8
 	// scripts are the inputs' witness scripts and signer keys.
@@ -79,13 +78,12 @@ func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainI
 		return nil, fmt.Errorf("deriving the account keys: %w", err)
 	}
 	p := &Proposal{
-		env:       env,
-		tx:        tx,
-		coin:      coin,
-		params:    params,
-		acct:      acct,
-		threshold: int(env.Threshold),
-		kind:      kind,
+		env:    env,
+		tx:     tx,
+		coin:   coin,
+		params: params,
+		acct:   acct,
+		kind:   kind,
 	}
 	// Every input's witness script, an escrow input's included. Public
 	// derivation refuses a hardened address index.
@@ -123,7 +121,7 @@ func (p *Proposal) checkKind() error {
 // checkEscrowOutput checks that the transaction pays exactly once into the
 // escrow its terms and the wallet's keys define.
 func (p *Proposal) checkEscrowOutput() error {
-	script, err := escrow.ForWallet(p.env.PublicKeys, p.env.AccountIndex, p.threshold, p.env.Escrow, p.params)
+	script, err := escrow.ForAccountKeySet(p.acct, p.env.Escrow)
 	if err != nil {
 		return fmt.Errorf("building the escrow script: %w", err)
 	}
@@ -145,10 +143,10 @@ func (p *Proposal) checkEscrowOutput() error {
 
 // checkConsolidation checks a consolidation, which a nullified escrow create's
 // transaction also is: it opens with the batch prefix for the lane its
-// commitment names (batch.CheckPrefixLayout) and merges the wallet's coins into
-// its change address (csp.CheckConsolidation). Like the fee, the fee-bump
-// output's value is not bounded: both depend on governed parameters the
-// instruction does not carry.
+// commitment names (batch.Outputs.CheckPrefixLayout) and merges the wallet's
+// coins into its change address (csp.CheckConsolidation). Like the fee, the
+// fee-bump output's value is not bounded: both depend on governed parameters
+// the instruction does not carry.
 func (p *Proposal) checkConsolidation() error {
 	env := p.env
 	c, err := env.Commitment()
@@ -163,11 +161,15 @@ func (p *Proposal) checkConsolidation() error {
 	if err != nil {
 		return err
 	}
-	outputs := batch.FromMsgTx(p.tx)
-	if err := batch.CheckPrefixLayout(outputs, anchor, c.Nonce); err != nil {
+	raw := batch.FromMsgTx(p.tx)
+	outputs, err := batch.ParseOutputs(raw, change)
+	if err != nil {
 		return err
 	}
-	return csp.CheckConsolidation(env, outputs, change)
+	if err := outputs.CheckPrefixLayout(anchor, c.Nonce); err != nil {
+		return err
+	}
+	return csp.CheckConsolidation(env, raw, change)
 }
 
 // pkScriptAt returns the scriptPubKey of the account's k-of-n at the given

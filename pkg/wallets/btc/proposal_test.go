@@ -126,7 +126,7 @@ var testReference = csp.BlockReference{BlockHash: [32]byte{0xfe}, Height: 1, Med
 func addPrefix(t *testing.T, tx *wire.MsgTx, xpubs [][]byte, lane uint32) {
 	t.Helper()
 	tx.AddTxOut(wire.NewTxOut(account.MinAnchorValueSat, p2wsh(t, witnessScriptFor(t, xpubs, 2, 0, 0, lane))))
-	tx.AddTxOut(wire.NewTxOut(batch.P2AValue(batch.MinDustRelayFeeSatPerKvB), batch.P2AScript()))
+	tx.AddTxOut(wire.NewTxOut(batch.FeeBumpValue(batch.MinDustRelayFeeSatPerKvB), batch.P2AScript()))
 	tx.AddTxOut(wire.NewTxOut(0, batch.NonceScript(testNonce)))
 }
 
@@ -851,7 +851,7 @@ func TestParseChecksAConsolidationsOutputs(t *testing.T) {
 	change := changePkScript(t, xpubs)
 	env := consolidationProposal(t, xpubs, wire.NewTxOut(inputValue-20_000, change))
 	require.NoError(t, parse(t, op.Consolidate, env))
-	for _, v := range []int64{0, batch.P2AValue(batch.MinDustRelayFeeSatPerKvB) + 1} {
+	for _, v := range []int64{0, batch.FeeBumpValue(batch.MinDustRelayFeeSatPerKvB) + 1} {
 		feeBump := withTx(t, env, func(tx *wire.MsgTx) { tx.TxOut[1].Value = v })
 		require.NoError(t, parse(t, op.Consolidate, feeBump), "fee-bump value %d", v)
 	}

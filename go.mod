@@ -10,7 +10,7 @@ require (
 	github.com/btcsuite/btcd/chaincfg/chainhash v1.1.0
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	github.com/ethereum/go-ethereum v1.17.8
-	github.com/flare-foundation/go-flare-common v1.6.1
+	github.com/flare-foundation/go-flare-common v1.6.2-0.20261201125142-366ac30f3ef9
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/pkg/errors v0.9.1
 	github.com/stretchr/testify v1.12.1
@@ -122,5 +122,3 @@ require (
 	gorm.io/driver/mysql v1.6.0 // indirect
 	gorm.io/gorm v1.31.0 // indirect
 )
-
-replace github.com/flare-foundation/go-flare-common => /Users/tilenmarc/git/libs/go-flare-common

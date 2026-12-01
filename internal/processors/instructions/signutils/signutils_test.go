@@ -627,7 +627,7 @@ func (s *signTestSetup) buildBTCPayment(t *testing.T, wal *wallets.Wallet, cosig
 	tx := wire.NewMsgTx(3)
 	tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&prevTxid, 0), nil, nil))
 	tx.AddTxOut(wire.NewTxOut(10_000, []byte{0x00, 0x14, 0x01}))
-	tx.AddTxOut(wire.NewTxOut(batch.P2AValue(batch.MinDustRelayFeeSatPerKvB), batch.P2AScript()))
+	tx.AddTxOut(wire.NewTxOut(batch.FeeBumpValue(batch.MinDustRelayFeeSatPerKvB), batch.P2AScript()))
 	tx.AddTxOut(wire.NewTxOut(0, batch.NonceScript(0)))
 	var buf bytes.Buffer
 	require.NoError(t, tx.SerializeNoWitness(&buf))
