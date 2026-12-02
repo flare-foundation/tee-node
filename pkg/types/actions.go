@@ -47,6 +47,10 @@ type ActionResponse struct {
 	ProxySignature hexutil.Bytes `json:"proxySignature"`
 }
 
+// StatusDuplicate rejects an instruction ID already accepted with the same
+// submission tag. It is not final: it must not replace a stored result.
+const StatusDuplicate uint8 = 254
+
 // The response received after queuing an action
 type ActionResult struct {
 	ID            common.Hash   `json:"id"`

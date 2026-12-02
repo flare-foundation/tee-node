@@ -55,7 +55,7 @@ func (p Processor) Process(ctx context.Context, a *types.Action) types.ActionRes
 
 	signers, signingPolicy, err := preprocess(a, data, p.pStorage, p.iSAndD.TeeID(), chainID)
 	if err != nil {
-		return processorutils.Invalid(a, err)
+		return preprocessFailure(a, err)
 	}
 
 	pMessage, additionalStatus, err := p.f(ctx, a.Data.SubmissionTag, data, a.AdditionalVariableMessages, signers, signingPolicy)
@@ -144,6 +144,14 @@ func preprocess(a *types.Action, data *instruction.DataFixed, pStorage *policy.S
 	}
 
 	return signers, signingPolicy, nil
+}
+
+// preprocessFailure returns the result of an action that preprocess rejected.
+func preprocessFailure(a *types.Action, err error) types.ActionResult {
+	if errors.Is(err, policy.ErrDuplicateInstruction) {
+		return processorutils.Duplicate(a, err)
+	}
+	return processorutils.Invalid(a, err)
 }
 
 // validateInstructionData validates the instruction data and counts the

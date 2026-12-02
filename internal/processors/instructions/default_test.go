@@ -77,6 +77,9 @@ func TestDefaultInstructionProcessor(t *testing.T) {
 	voteSignHash, err := csigning.NewPayload(csigning.TEEVoteHash, 31337, rewardingData.VoteSequence.VoteHash).Hash()
 	require.NoError(t, err)
 	require.NoError(t, utils.VerifySignature(voteSignHash[:], rewardingData.Signature, rewardingData.VoteSequence.TeeID))
+
+	require.Equal(t, types.StatusDuplicate, proc.Process(context.Background(), action).Status)
+	require.Equal(t, types.StatusDuplicate, proc.Process(context.Background(), endAction).Status)
 }
 
 // TestDefaultInstructionProcessorWrongChainID checks that signatures made for

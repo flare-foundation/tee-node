@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- A repeated instruction action, whose ID is already accepted with the same submission tag, is rejected with the new status `254` (`types.StatusDuplicate`) instead of `0`. Status `254` is not final, so the proxy must not let it replace a stored result; a repeated XRP `PAY` then no longer overrides the payment's later results.
+
 ## [v0.1.0](https://github.com/flare-foundation/fcc-node/tree/v0.1.0) - 2026-11-24
 
 ### Changed

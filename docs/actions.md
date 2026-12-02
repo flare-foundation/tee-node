@@ -60,6 +60,7 @@ The action result is signed with the TEE's private key over the domain-separated
 ### 6. Error Handling
 
 - Validation failures return status `0` with an error log
+- A repeated instruction action returns status `254` (see [Instruction Replay](#instruction-replay))
 - Processing errors return status `0`
 - Successful Threshold returns status `1` (immediate) or `2` (deferred)
 - Successful End returns status `1` with rewarding data
@@ -67,7 +68,7 @@ The action result is signed with the TEE's private key over the domain-separated
 
 ## Instruction Replay
 
-A node processes each instruction ID once with the `threshold` tag and then once with the `end` tag; a repeated action is rejected with status `0`, and so is an `end` for an instruction the node has not accepted at `threshold`. The ID is recorded once the instruction passes the checks above, before its handler runs, and stays recorded whatever the outcome of processing, so a failed instruction is not retried under the same ID and tag. An action that fails the checks, for example one without enough signatures, does not use up the ID.
+A node processes each instruction ID once with the `threshold` tag and then once with the `end` tag. A repeated action is rejected with status `254` (`types.StatusDuplicate`), which is not final: the first action's result, including the delayed results of an XRP payment, stays the result for that ID and tag, and a proxy must not let a `254` replace it. An `end` for an instruction the node has not accepted at `threshold` is rejected with status `0`. The ID is recorded once the instruction passes the checks above, before its handler runs, and stays recorded whatever the outcome of processing, so a failed instruction is not retried under the same ID and tag. An action that fails the checks, for example one without enough signatures, does not use up the ID.
 
 The records live in memory, grouped by the instruction's `RewardEpochID`. Only instructions of the active epoch and the one before it are accepted (see step 3), so when a new signing policy becomes active, the records of its epoch are started and those of older epochs are dropped. An ID is matched against both retained epochs, so presenting it with the other epoch does not get it accepted again. Each record maps the 32-byte ID to a bool: `false` once the instruction is accepted at `threshold`, `true` once it is also accepted at `end`. A record takes about 52-84 bytes of memory with the map's overhead.
 

@@ -141,14 +141,14 @@ func TestProcessorAcceptsInstructionOncePerTag(t *testing.T) {
 	require.Equal(t, uint8(1), res.Status, res.Log)
 
 	res = proc.Process(context.Background(), threshold)
-	require.Equal(t, uint8(0), res.Status)
+	require.Equal(t, types.StatusDuplicate, res.Status)
 	require.Contains(t, res.Log, "already accepted with submission tag threshold")
 
 	res = proc.Process(context.Background(), end)
 	require.Equal(t, uint8(1), res.Status, res.Log)
 
 	res = proc.Process(context.Background(), end)
-	require.Equal(t, uint8(0), res.Status)
+	require.Equal(t, types.StatusDuplicate, res.Status)
 	require.Contains(t, res.Log, "already accepted with submission tag end")
 
 	require.Equal(t, 2, calls)

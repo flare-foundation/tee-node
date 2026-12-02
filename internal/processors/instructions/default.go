@@ -52,7 +52,7 @@ func (p DefaultProcessor) Process(_ context.Context, a *types.Action) types.Acti
 
 	signers, _, err := preprocess(a, data, p.pStorage, p.iSAndD.TeeID(), chainID)
 	if err != nil {
-		return processorutils.Invalid(a, err)
+		return preprocessFailure(a, err)
 	}
 
 	switch a.Data.SubmissionTag {
