@@ -208,6 +208,10 @@ func CheckProposal(seed []byte, keyParams *chaincfg.Params, p *Proposal) error {
 // TxID returns the ID of the proposal's transaction, in internal byte order.
 func (p *Proposal) TxID() chainhash.Hash { return p.env.TxID() }
 
+// Coin returns the SLIP-44 coin type of the proposal's keys, the coin' level of
+// m/87'/coin' that every key of its signing set is under.
+func (p *Proposal) Coin() uint32 { return p.coin }
+
 // SignProposal signs each input of the proposal's transaction with the key of
 // the given seed, which must have passed CheckProposal for it. It returns
 // signatures only; the witness is assembled by the facilitator. It stops when

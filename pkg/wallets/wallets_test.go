@@ -18,6 +18,7 @@ import (
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 	"github.com/flare-foundation/go-flare-common/pkg/abicoder"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
 	"github.com/flare-foundation/go-flare-common/pkg/convert"
 	csigning "github.com/flare-foundation/go-flare-common/pkg/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
@@ -649,6 +650,23 @@ func TestBTCKeyParams(t *testing.T) {
 		_, err = w.Sign([]byte("backup split"))
 		require.ErrorContains(t, err, "is not a Bitcoin key type", "key type %q signed", kt)
 	}
+}
+
+// BTCKeyType inverts BTCKeyParams: each Bitcoin key type's coin gives back
+// that key type, and a coin with no key type is refused.
+func TestBTCKeyType(t *testing.T) {
+	for _, kt := range BTCKeyTypes {
+		params, err := BTCKeyParams(kt)
+		require.NoError(t, err)
+		coin, err := account.CoinTypeFor(params)
+		require.NoError(t, err)
+		got, err := BTCKeyType(coin)
+		require.NoError(t, err)
+		require.Equal(t, kt, got)
+	}
+
+	_, err := BTCKeyType(2)
+	require.ErrorContains(t, err, "coin 2' has no Bitcoin key type")
 }
 
 // Keys are generated only under the key type and signing algorithm pairs the

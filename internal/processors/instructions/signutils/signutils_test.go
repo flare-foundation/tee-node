@@ -724,6 +724,24 @@ func TestSignBTCSignsUnderEitherBitcoinKeyType(t *testing.T) {
 	}
 }
 
+// A key of the other Bitcoin key type is refused when it is loaded: the
+// proposal's coin allows only one of them.
+func TestSignBTCRefusesTheOtherCoinsKeyType(t *testing.T) {
+	for _, c := range []struct{ stored, proposal common.Hash }{
+		{wallets.BTCType, wallets.TestBTCType},
+		{wallets.TestBTCType, wallets.BTCType},
+	} {
+		setup := setupSignTest(t)
+		wal := setup.createWallet(t, 1, c.stored, wallets.BTCSignAlgo, []common.Address{}, 0)
+		// The same seed, published under the proposal's coin.
+		other := *wal
+		other.KeyType = c.proposal
+		instr := setup.buildBTCPayment(t, &other, nil, 0)
+		_, _, err := setup.processor.SignBTCPayment(context.Background(), types.Threshold, instr, nil, nil, nil)
+		require.ErrorContains(t, err, "key type does not allow the action", "stored %s, proposal %s", c.stored, c.proposal)
+	}
+}
+
 func TestSignBTCInvalidKeyTypeRejection(t *testing.T) {
 	setup := setupSignTest(t)
 

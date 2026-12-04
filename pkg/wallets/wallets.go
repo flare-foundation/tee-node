@@ -56,6 +56,20 @@ func BTCKeyParams(keyType common.Hash) (*chaincfg.Params, error) {
 	}
 }
 
+// BTCKeyType returns the Bitcoin key type of a coin, the inverse of
+// BTCKeyParams: BTCType for coin 0 and TestBTCType for coin 1. Other coins are
+// rejected.
+func BTCKeyType(coin uint32) (common.Hash, error) {
+	switch coin {
+	case account.CoinTypeBitcoin:
+		return BTCType, nil
+	case account.CoinTypeTestnet:
+		return TestBTCType, nil
+	default:
+		return common.Hash{}, fmt.Errorf("coin %d' has no Bitcoin key type", coin)
+	}
+}
+
 // keyTypesByAlgo lists the key types a key of each signing algorithm can be
 // generated under. It follows the pairs the contracts allow for a project.
 var keyTypesByAlgo = map[common.Hash][]common.Hash{

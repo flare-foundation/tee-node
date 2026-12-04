@@ -3,7 +3,6 @@ package signutils
 import (
 	"crypto/ecdsa"
 	"errors"
-	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -18,10 +17,10 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/signing/signer"
 )
 
-// loadKeys fetches the keys for keyIDs and checks that each has one of the key
-// types, the signing algorithm and the instruction's cosigners. Must be called
-// with the storage read lock held. The returned keys are copies.
-func loadKeys(storage *walletstorage.Storage, walletID [32]byte, keyIDs []uint64, dataFixed *instruction.DataFixed, keyTypes []common.Hash, signingAlgo common.Hash) ([]*wallets.Wallet, error) {
+// loadKeys fetches the keys for keyIDs and checks that each has the key type,
+// the signing algorithm and the instruction's cosigners. Must be called with
+// the storage read lock held. The returned keys are copies.
+func loadKeys(storage *walletstorage.Storage, walletID [32]byte, keyIDs []uint64, dataFixed *instruction.DataFixed, keyType, signingAlgo common.Hash) ([]*wallets.Wallet, error) {
 	keys := make([]*wallets.Wallet, 0, len(keyIDs))
 	for _, keyID := range keyIDs {
 		idPair := wallets.KeyIDPair{WalletID: common.Hash(walletID), KeyID: keyID}
@@ -30,7 +29,7 @@ func loadKeys(storage *walletstorage.Storage, walletID [32]byte, keyIDs []uint64
 			return nil, err
 		}
 
-		if !slices.Contains(keyTypes, key.KeyType) {
+		if key.KeyType != keyType {
 			return nil, errors.New("key type does not allow the action")
 		}
 		if key.SigningAlgo != signingAlgo {

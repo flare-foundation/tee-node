@@ -88,7 +88,7 @@ func (p *Processor) SignXRPLPayment(
 	}
 
 	p.RLock()
-	keys, err := loadKeys(p.Storage, inst.WalletId, keyIDs, dataFixed, []common.Hash{publicwallets.XRPType}, publicwallets.XRPSignAlgo)
+	keys, err := loadKeys(p.Storage, inst.WalletId, keyIDs, dataFixed, publicwallets.XRPType, publicwallets.XRPSignAlgo)
 	p.RUnlock()
 	if err != nil {
 		return nil, nil, err
@@ -226,6 +226,12 @@ func (p *Processor) SignBTCPayment(
 	if err != nil {
 		return nil, nil, err
 	}
+	// A proposal's keys are all under one coin, so every key signing it must be
+	// of that coin's key type.
+	keyType, err := publicwallets.BTCKeyType(proposal.Coin())
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// Timeout check before locking wallet storage
 	if err := ctx.Err(); err != nil {
@@ -233,17 +239,18 @@ func (p *Processor) SignBTCPayment(
 	}
 
 	p.RLock()
-	keys, err := loadKeys(p.Storage, instr.WalletId, keyIDs, dataFixed, publicwallets.BTCKeyTypes, publicwallets.BTCSignAlgo)
+	keys, err := loadKeys(p.Storage, instr.WalletId, keyIDs, dataFixed, keyType, publicwallets.BTCSignAlgo)
 	p.RUnlock()
 	if err != nil {
 		return nil, nil, err
 	}
 
+	// Every key is of keyType, so all are handled with its parameters.
+	params, err := publicwallets.BTCKeyParams(keyType)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, w := range keys {
-		params, err := publicwallets.BTCKeyParams(w.KeyType)
-		if err != nil {
-			return nil, nil, err
-		}
 		if err := btc.CheckProposal(w.PrivateKey, params, proposal); err != nil {
 			return nil, nil, err
 		}
