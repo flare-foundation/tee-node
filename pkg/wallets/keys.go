@@ -8,6 +8,7 @@ import (
 
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
+	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -45,6 +46,9 @@ type WalletStatus struct {
 
 // GenerateNewKey creates a wallet from the key generate instruction payload.
 func GenerateNewKey(kg wallet.IWalletKeyManagerKeyGenerate) (*Wallet, error) {
+	if err := checkKeyTypeAndAlgo(kg.KeyType, kg.SigningAlgo); err != nil {
+		return nil, err
+	}
 	sk, err := GenerateKey(kg.SigningAlgo)
 	if err != nil {
 		return nil, err
@@ -157,6 +161,18 @@ func (w *Wallet) Sign(msg []byte) ([]byte, error) {
 	case VRFAlgo:
 		prv := ToECDSAUnsafe(w.PrivateKey)
 		return signVRF(prv, msg)
+	case BTCSignAlgo:
+		params, err := BTCKeyParams(w.KeyType)
+		if err != nil {
+			return nil, err
+		}
+		sk, err := btc.PrivateKey(w.PrivateKey, params)
+		if err != nil {
+			return nil, err
+		}
+		defer clear(sk)
+		prv := ToECDSAUnsafe(sk)
+		return signDoubleSHA256Secp256k1ECDSA(prv, msg)
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}
@@ -171,6 +187,23 @@ func VerifySignature(msg, signature, publicKey []byte, signingAlgo common.Hash) 
 		return verifyKeccak256Secp256k1ECDSA(msg, signature, publicKey)
 	case VRFAlgo:
 		return verifyVRF(msg, signature, publicKey)
+	case BTCSignAlgo:
+		return verifyDoubleSHA256Secp256k1ECDSA(msg, signature, publicKey)
+	default:
+		return errors.New("unsupported signing algorithm")
+	}
+}
+
+// CheckPublicKey checks that a public key has the form the signing algorithm
+// publishes: a 64-byte secp256k1 point, or for Bitcoin the 78-byte
+// serialization of an extended public key at m/87'/coin'.
+func CheckPublicKey(publicKey []byte, signingAlgo common.Hash) error {
+	switch signingAlgo {
+	case XRPSignAlgo, EVMSignAlgo, VRFAlgo:
+		_, err := types.ParsePubKeyBytes(publicKey)
+		return err
+	case BTCSignAlgo:
+		return btc.CheckPubKey(publicKey)
 	default:
 		return errors.New("unsupported signing algorithm")
 	}
@@ -198,6 +231,19 @@ func (w *Wallet) PubKey() ([]byte, error) {
 		}
 
 		return types.PubKeyToBytes(&prv.PublicKey), nil
+
+	case BTCSignAlgo:
+		// The 78-byte serialization of the extended public key at m/87'/coin'.
+		params, err := BTCKeyParams(w.KeyType)
+		if err != nil {
+			return nil, err
+		}
+		key, err := btc.PubKey(w.PrivateKey, params)
+		if err != nil {
+			return nil, fmt.Errorf("cannot derive the extended public key: %w", err)
+		}
+
+		return key, nil
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}
@@ -212,6 +258,9 @@ func GenerateKey(signingAlgo common.Hash) ([]byte, error) {
 			return nil, err
 		}
 		return common.BigToHash(sk.D).Bytes(), nil
+	case BTCSignAlgo:
+		// A BIP-32 seed; signing keys are derived from it.
+		return btc.GenerateSeed()
 	default:
 		return nil, errors.New("unsupported signing algorithm")
 	}

@@ -25,7 +25,7 @@ const DataProvidersThreshold = uint64(666)
 // key that is split, but remains to be signed by the TEE.
 func BackupWallet(wallet *wallets.Wallet, providerPubKeys []*ecdsa.PublicKey, signingPolicyWeights []uint16, rewardEpochID uint32, teeID common.Address, chainID uint64, normalizationParam uint16, dataProviderThreshold uint64) (*backup.WalletBackup, error) {
 	switch wallet.SigningAlgo {
-	case wallets.XRPSignAlgo, wallets.EVMSignAlgo, wallets.VRFAlgo:
+	case wallets.XRPSignAlgo, wallets.EVMSignAlgo, wallets.VRFAlgo, wallets.BTCSignAlgo:
 		// continue
 	default:
 		return nil, errors.New("unsupported signing algorithm")

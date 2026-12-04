@@ -28,21 +28,31 @@ var noAdditional = sizeConstraint{
 	additionalVariableMessage: 0,
 }
 
+var btcProposal = sizeConstraint{
+	originalMessage:           50 * 1024,
+	additionalFixedMessage:    100 * 1024,
+	additionalVariableMessage: 0,
+}
+
 var restore = sizeConstraint{
 	originalMessage:           50 * 1024,
 	additionalFixedMessage:    100 * 1024,
 	additionalVariableMessage: 1024 * 1024,
 }
 
-func constraints(opCommand common.Hash) (sizeConstraint, error) {
-	oc := op.HashToOPCommand(opCommand)
-
-	switch oc {
+// constraints returns the size limits for an op pair.
+func constraints(opType, opCommand common.Hash) (sizeConstraint, error) {
+	switch op.HashToOPCommand(opCommand) {
 	case op.InitializePolicy, op.UpdatePolicy, op.KeyInfo, op.KeyProof, op.TEEInfo, op.TEEBackup:
 		return sizeConstraint{}, errors.New("non instruction opCommand")
 	case op.KeyDataProviderRestore, op.KeyDataProviderRestoreTest:
 		return restore, nil
-	case op.Pay, op.Reissue, op.TEEAttestation, op.KeyGenerate, op.KeyDelete:
+	case op.Pay, op.Reissue, op.EscrowCreate, op.Consolidate:
+		if op.HashToOPType(opType) == op.BTC {
+			return btcProposal, nil
+		}
+		return noAdditional, nil
+	case op.TEEAttestation, op.KeyGenerate, op.KeyDelete:
 		return noAdditional, nil
 	case op.Prove:
 		return defaultConstraint, nil
@@ -54,7 +64,7 @@ func constraints(opCommand common.Hash) (sizeConstraint, error) {
 // CheckSize ensures the fixed portion of the instruction adheres to configured
 // size limits.
 func CheckSize(data *instruction.DataFixed) error {
-	c, err := constraints(data.OPCommand)
+	c, err := constraints(data.OPType, data.OPCommand)
 	if err != nil {
 		return err
 	}
@@ -72,7 +82,8 @@ func CheckSize(data *instruction.DataFixed) error {
 // CheckSizeVariableMessages enforces size limits on variable messages for the
 // given instruction command.
 func CheckSizeVariableMessages(opCommand common.Hash, variableMessages []hexutil.Bytes) error {
-	c, err := constraints(opCommand)
+	// The variable-message limit does not depend on the opType.
+	c, err := constraints(common.Hash{}, opCommand)
 	if err != nil {
 		return err
 	}

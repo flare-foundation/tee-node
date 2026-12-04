@@ -1,6 +1,7 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
@@ -12,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/chaincfg"
+	"github.com/btcsuite/btcd/chaincfg/chainhash"
+	"github.com/btcsuite/btcd/wire"
+	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -20,9 +25,14 @@ import (
 	"github.com/flare-foundation/fcc-node/internal/testutils"
 	"github.com/flare-foundation/fcc-node/pkg/processorutils"
 	"github.com/flare-foundation/fcc-node/pkg/types"
+	"github.com/flare-foundation/fcc-node/pkg/utils"
 	"github.com/flare-foundation/fcc-node/pkg/wallets"
+	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/batch"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 	cwallet "github.com/flare-foundation/go-flare-common/pkg/tee/structs/wallet"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/walletpayments"
 	"github.com/stretchr/testify/require"
 )
 
@@ -860,4 +870,88 @@ func TestProcessWithTimeout_NonCooperativeProcessor(t *testing.T) {
 
 	// Let the abandoned goroutine finish so the test runner has nothing in flight.
 	<-done
+}
+
+// A bitcoin proposal is signed at Threshold and its result is final: no later
+// result follows it.
+func TestRouterBitcoinProposalResultIsFinal(t *testing.T) {
+	teeNode, ps, ws := testutils.Setup(t)
+	numVoters, randSeed, epochID := 100, int64(12345), uint32(1)
+	_, _, providerPrivKeys := testutils.GenerateAndSetInitialPolicy(t, testutils.DefaultTestChainID, ps, numVoters, randSeed, epochID)
+	r := NewPMWRouter(teeNode, ws, ps, &settings.ProxyURLMutex{})
+	chainID := teeNode.Info().ChainID
+
+	walletID, keyID := common.HexToHash("0xb7c"), uint64(1)
+	seed, err := wallets.GenerateKey(wallets.BTCSignAlgo)
+	require.NoError(t, err)
+	ws.Lock()
+	require.NoError(t, ws.Store(&wallets.Wallet{
+		WalletID: walletID, KeyID: keyID, PrivateKey: seed,
+		KeyType: wallets.TestBTCType, SigningAlgo: wallets.BTCSignAlgo,
+		Status: &wallets.WalletStatus{},
+	}))
+	ws.Unlock()
+
+	// A 2-of-3 signing set: this wallet's key and two others.
+	signers := make([][]byte, 3)
+	for i := range signers {
+		s := seed
+		if i > 0 {
+			s, err = btc.GenerateSeed()
+			require.NoError(t, err)
+		}
+		pub, err := btc.PubKey(s, &chaincfg.TestNet3Params)
+		require.NoError(t, err)
+		signers[i] = pub
+	}
+
+	prevTxid := chainhash.Hash{0x77}
+	tx := wire.NewMsgTx(3)
+	tx.AddTxIn(wire.NewTxIn(wire.NewOutPoint(&prevTxid, 0), nil, nil))
+	tx.AddTxOut(wire.NewTxOut(10_000, []byte{0x00, 0x14, 0x01}))
+	tx.AddTxOut(wire.NewTxOut(batch.FeeBumpValue(batch.MinDustRelayFeeSatPerKvB), batch.P2AScript()))
+	tx.AddTxOut(wire.NewTxOut(0, batch.NonceScript(0)))
+	var buf bytes.Buffer
+	require.NoError(t, tx.SerializeNoWitness(&buf))
+
+	proposer, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	env := csp.Envelope{
+		EligibleGeneration: 1, PaymentCount: 1,
+		BlockReference: csp.BlockReference{BlockHash: [32]byte{0xfe}, Height: 1, MedianTimePast: 1_750_000_000, RateSatPerKvB: 1_000},
+		RawUnsignedTx:  buf.Bytes(),
+		Inputs:         []csp.Input{{ValueSat: 20_000}},
+		PublicKeys:     signers,
+		Threshold:      2,
+	}
+	raw, err := env.Encode()
+	require.NoError(t, err)
+	h, err := env.SignHash(chainID)
+	require.NoError(t, err)
+	sig, err := crypto.Sign(accounts.TextHash(h[:]), proposer)
+	require.NoError(t, err)
+	pkg := append(raw, sig...)
+
+	commitment, err := env.ChainCommitmentHash()
+	require.NoError(t, err)
+	original, err := csp.Instruction{
+		TeeIdKeyIdPairs:     []walletpayments.TeeIdKeyIdPair{{TeeId: teeNode.TeeID(), KeyId: keyID}},
+		WalletId:            walletID,
+		SourceId:            utils.ToHash("testBTC"),
+		AccountHash:         testutils.BTCAccountHash(t, utils.ToHash("testBTC"), signers, 2),
+		SequencePosition:    1,
+		PackageHash:         crypto.Keccak256Hash(pkg),
+		ChainCommitmentHash: commitment,
+		Proposer:            crypto.PubkeyToAddress(proposer.PublicKey),
+	}.Encode()
+	require.NoError(t, err)
+
+	action := testutils.BuildMockInstructionAction(t, op.BTC, op.Pay, original, providerPrivKeys,
+		chainID, teeNode.TeeID(), epochID, pkg, nil, nil, 0, types.Threshold, 1234567890)
+	result := r.process(context.Background(), action, processorutils.Main)
+
+	require.Equal(t, uint8(1), result.Status, result.Log)
+	var resp types.BTCSignResponse
+	require.NoError(t, json.Unmarshal(result.Data, &resp))
+	require.Len(t, resp.Signatures, 1)
 }

@@ -22,9 +22,9 @@ import (
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/fdc2"
-	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/payments"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/verification"
 	vrfstruct "github.com/flare-foundation/go-flare-common/pkg/tee/structs/vrf"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/walletpayments"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/signing/secp256k1"
 	"github.com/flare-foundation/go-flare-common/pkg/xrpl/signing/signer"
@@ -661,9 +661,9 @@ func signTransaction(
 ) {
 	t.Helper()
 
-	originalMessage := payments.ITeePaymentsPaymentInstructionMessage{
+	originalMessage := walletpayments.IPaymentsPaymentInstructionMessage{
 		WalletId:         walletID,
-		TeeIdKeyIdPairs:  []payments.TeeIdKeyIdPair{{TeeId: teeID, KeyId: keyID}},
+		TeeIdKeyIdPairs:  []walletpayments.TeeIdKeyIdPair{{TeeId: teeID, KeyId: keyID}},
 		SenderAddress:    "ravbaTwRkNqecy9Zdw8zwrw4uK5awjqhFd",
 		RecipientAddress: "rrrrrrrrrrrrrrrrrNAMEtxvNvQ",
 		Amount:           big.NewInt(1000000000),
@@ -673,7 +673,7 @@ func signTransaction(
 		Nonce:            0,
 	}
 
-	originalMessageEncoded, err := abi.Arguments{payments.MessageArguments[op.Pay]}.Pack(originalMessage)
+	originalMessageEncoded, err := abi.Arguments{walletpayments.MessageArguments[op.Pay]}.Pack(originalMessage)
 	require.NoError(t, err)
 
 	// The XRP processor enforces CheckMatchingCosigners, so the instruction's

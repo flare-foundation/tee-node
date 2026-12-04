@@ -443,8 +443,6 @@ func (p *Processor) KeyDirectBackup(
 		if err != nil {
 			return nil, nil, err
 		}
-		// secp256k1 is required by both BackupID.PublicKey derivation
-		// and the destination's ECIES decryption.
 		if !slices.Contains(wallets.Algos, w.SigningAlgo) {
 			return nil, nil, fmt.Errorf("unsupported signing algorithm: %s", w.SigningAlgo.Hex())
 		}

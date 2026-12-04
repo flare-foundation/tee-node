@@ -18,8 +18,8 @@ import (
 // keccak256(abi.encode(body_struct)) for both dynamic and static body
 // schemas, and the full messageHash matches end-to-end.
 func TestPerBodyHash_MatchesSolidity(t *testing.T) {
-	requestArg := fdc2.AttestationTypeArguments[fdc2.PMWMultisigAccountConfigured].Request
-	pmwRequest := fdc2.IPMWMultisigAccountConfiguredRequestBody{
+	requestArg := fdc2.AttestationTypeArguments[fdc2.NativeNonceAccountConfigured].Request
+	pmwRequest := fdc2.INativeNonceAccountConfiguredRequestBody{
 		AccountAddress: "rJSWVX9tLrogbBQQXzJML3NmtrAZwuxzUB",
 		PublicKeys:     [][]byte{{0xa1, 0xb2}, {0xc3, 0xd4, 0xe5}},
 		Threshold:      1,
@@ -41,8 +41,8 @@ func TestPerBodyHash_MatchesSolidity(t *testing.T) {
 	require.NotEqual(t, solRequestHash, crypto.Keccak256Hash(wrappedReq),
 		"bytesArgs.Pack wrapping must not coincidentally equal Solidity hash")
 
-	responseArg := fdc2.AttestationTypeArguments[fdc2.PMWMultisigAccountConfigured].Response
-	pmwResponse := fdc2.IPMWMultisigAccountConfiguredResponseBody{Status: 0, Sequence: 17921259}
+	responseArg := fdc2.AttestationTypeArguments[fdc2.NativeNonceAccountConfigured].Response
+	pmwResponse := fdc2.INativeNonceAccountConfiguredResponseBody{Status: 0, Sequence: 17921259}
 	solResponseEnc, err := abi.Arguments{responseArg}.Pack(pmwResponse)
 	require.NoError(t, err)
 	solResponseHash := crypto.Keccak256Hash(solResponseEnc)

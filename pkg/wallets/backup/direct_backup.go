@@ -8,7 +8,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/crypto"
 
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/wallets"
@@ -41,7 +40,7 @@ type KeyDirectBackupPayload struct {
 // NewKeyDirectBackupPayload assembles the wire-format direct-backup
 // payload. The caller supplies encryptedPrivateKey (typically ECIES of
 // w.PrivateKey under the destination's public key); the helper derives
-// the secp256k1 public key for BackupID, copies slices defensively,
+// the wallet's public key for BackupID, copies slices defensively,
 // and stamps the freshness markers. Only signing algorithms in
 // wallets.Algos are supported.
 func NewKeyDirectBackupPayload(
@@ -61,7 +60,10 @@ func NewKeyDirectBackupPayload(
 		return nil, fmt.Errorf("unsupported signing algorithm: %s", w.SigningAlgo.Hex())
 	}
 
-	priv := wallets.ToECDSAUnsafe(w.PrivateKey)
+	pub, err := w.PubKey()
+	if err != nil {
+		return nil, err
+	}
 
 	adminPubKeys := make([]types.PublicKey, len(w.AdminPublicKeys))
 	for i, pk := range w.AdminPublicKeys {
@@ -77,7 +79,7 @@ func NewKeyDirectBackupPayload(
 			TeeID:         sourceTeeID,
 			WalletID:      w.WalletID,
 			KeyID:         w.KeyID,
-			PublicKey:     types.PubKeyToBytes(&priv.PublicKey),
+			PublicKey:     pub,
 			KeyType:       w.KeyType,
 			SigningAlgo:   w.SigningAlgo,
 			RewardEpochID: rewardEpochID,
@@ -97,9 +99,10 @@ func NewKeyDirectBackupPayload(
 // WalletFromKeyDirectBackupPayload reconstructs a wallets.Wallet from
 // a direct-backup payload. The caller decrypts EncryptedPrivateKey
 // out-of-band (typically with the destination TEE's ECIES key) and
-// passes the plaintext private-key bytes in. The decrypted public key
-// must match BackupID.PublicKey. The resulting wallet is marked
-// Restored with a zero status.
+// passes the plaintext private-key bytes in. The public key derived from
+// it under BackupID's key type and signing algorithm must match
+// BackupID.PublicKey. The resulting wallet is marked Restored with a zero
+// status.
 func WalletFromKeyDirectBackupPayload(p *KeyDirectBackupPayload, privateKey []byte) (*wallets.Wallet, error) {
 	if p == nil {
 		return nil, errors.New("payload is nil")
@@ -108,11 +111,11 @@ func WalletFromKeyDirectBackupPayload(p *KeyDirectBackupPayload, privateKey []by
 		return nil, errors.New("private key is empty")
 	}
 
-	priv, err := crypto.ToECDSA(privateKey)
+	check := wallets.Wallet{PrivateKey: privateKey, KeyType: p.BackupID.KeyType, SigningAlgo: p.BackupID.SigningAlgo}
+	derivedPub, err := check.PubKey()
 	if err != nil {
 		return nil, fmt.Errorf("invalid decrypted private key: %w", err)
 	}
-	derivedPub := types.PubKeyToBytes(&priv.PublicKey)
 	if !slices.Equal(derivedPub, []byte(p.BackupID.PublicKey)) {
 		return nil, errors.New("decrypted private key does not match BackupID.PublicKey")
 	}

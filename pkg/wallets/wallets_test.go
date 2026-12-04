@@ -1,12 +1,14 @@
 package wallets
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/json"
 	"math/big"
 	"testing"
 
+	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -14,7 +16,10 @@ import (
 	"github.com/flare-foundation/fcc-node/internal/settings"
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
+	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
 	"github.com/flare-foundation/go-flare-common/pkg/abicoder"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
+	"github.com/flare-foundation/go-flare-common/pkg/convert"
 	csigning "github.com/flare-foundation/go-flare-common/pkg/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
@@ -95,6 +100,10 @@ func TestWallet(t *testing.T) {
 		require.Equal(t, kg.WalletId, proof.WalletId)
 		require.Equal(t, kg.KeyId, proof.KeyId)
 		require.Equal(t, kg.KeyType, proof.KeyType)
+
+		// A new key has no settings; confirmKey requires them to be empty.
+		require.Empty(t, proof.Settings)
+		require.Equal(t, common.Hash{}, common.Hash(proof.SettingsVersion))
 
 		// Verify the public key matches the wallet's private key
 		privateKey := ToECDSAUnsafe(w.PrivateKey)
@@ -580,4 +589,149 @@ func TestParseKeyDataProviderRestore(t *testing.T) {
 		_, err := ParseKeyDataProviderRestore(bad)
 		require.Error(t, err)
 	})
+}
+
+func TestCheckPublicKeyFollowsTheAlgorithm(t *testing.T) {
+	ecdsaKey, err := crypto.GenerateKey()
+	require.NoError(t, err)
+	point := types.PubKeyToBytes(&ecdsaKey.PublicKey)
+	require.NoError(t, CheckPublicKey(point, EVMSignAlgo))
+
+	offCurve := bytes.Clone(point)
+	offCurve[0] ^= 0xff
+	require.Error(t, CheckPublicKey(offCurve, EVMSignAlgo), "a point off the curve was accepted")
+
+	seed, err := GenerateKey(BTCSignAlgo)
+	require.NoError(t, err)
+	published, err := (&Wallet{SigningAlgo: BTCSignAlgo, KeyType: TestBTCType, PrivateKey: seed}).PubKey()
+	require.NoError(t, err)
+	require.NoError(t, CheckPublicKey(published, BTCSignAlgo))
+	require.Error(t, CheckPublicKey(published, EVMSignAlgo), "a bitcoin key was accepted as an EVM key")
+
+	require.Error(t, CheckPublicKey(point, utils.ToHash("BLS-12-381")), "an unknown algorithm was accepted")
+}
+
+// btcWallet returns a new wallet of the given Bitcoin key type.
+func btcWallet(t *testing.T, keyType common.Hash) *Wallet {
+	t.Helper()
+	seed, err := GenerateKey(BTCSignAlgo)
+	require.NoError(t, err)
+	return &Wallet{
+		SigningAlgo: BTCSignAlgo,
+		KeyType:     keyType,
+		PrivateKey:  seed,
+		Status:      &WalletStatus{},
+	}
+}
+
+func TestBTCIsAnAcceptedAlgorithm(t *testing.T) {
+	require.Contains(t, Algos, BTCSignAlgo,
+		"BTC is not in Algos, so walletutils would reject every bitcoin wallet")
+}
+
+// The key type selects the chain parameters; a key type that names no coin is
+// refused.
+func TestBTCKeyParams(t *testing.T) {
+	params, err := BTCKeyParams(BTCType)
+	require.NoError(t, err)
+	require.Equal(t, chaincfg.MainNetParams.Name, params.Name)
+
+	params, err = BTCKeyParams(TestBTCType)
+	require.NoError(t, err)
+	require.Equal(t, chaincfg.TestNet3Params.Name, params.Name)
+
+	for _, kt := range []string{"XRP", "DOGE", "testDOGE", ""} {
+		_, err := BTCKeyParams(utils.ToHash(kt))
+		require.ErrorContains(t, err, "is not a Bitcoin key type", "key type %q", kt)
+
+		w := btcWallet(t, utils.ToHash(kt))
+		_, err = w.PubKey()
+		require.ErrorContains(t, err, "is not a Bitcoin key type", "key type %q published a key", kt)
+		_, err = w.Sign([]byte("backup split"))
+		require.ErrorContains(t, err, "is not a Bitcoin key type", "key type %q signed", kt)
+	}
+}
+
+// BTCKeyType inverts BTCKeyParams: each Bitcoin key type's coin gives back
+// that key type, and a coin with no key type is refused.
+func TestBTCKeyType(t *testing.T) {
+	for _, kt := range BTCKeyTypes {
+		params, err := BTCKeyParams(kt)
+		require.NoError(t, err)
+		coin, err := account.CoinTypeFor(params)
+		require.NoError(t, err)
+		got, err := BTCKeyType(coin)
+		require.NoError(t, err)
+		require.Equal(t, kt, got)
+	}
+
+	_, err := BTCKeyType(2)
+	require.ErrorContains(t, err, "coin 2' has no Bitcoin key type")
+}
+
+// Keys are generated only under the key type and signing algorithm pairs the
+// contracts allow.
+func TestKeyGenerationEnforcesKeyTypeAndAlgoPairs(t *testing.T) {
+	_, adminPubKeys := generateAdminKeyPair(t)
+	teeID := common.HexToAddress("0xdead")
+
+	for _, c := range []struct {
+		keyType     common.Hash
+		signingAlgo common.Hash
+		allowed     bool
+	}{
+		{XRPType, XRPSignAlgo, true},
+		{EVMType, EVMSignAlgo, true},
+		{EVMType, VRFAlgo, true},
+		{BTCType, BTCSignAlgo, true},
+		{TestBTCType, BTCSignAlgo, true},
+		{EVMType, XRPSignAlgo, false},
+		{XRPType, EVMSignAlgo, false},
+		{XRPType, VRFAlgo, false},
+		{BTCType, EVMSignAlgo, false},
+		{XRPType, BTCSignAlgo, false},
+		{utils.ToHash("DOGE"), BTCSignAlgo, false},
+	} {
+		name := convert.CommonHashToString(c.keyType) + "/" + convert.CommonHashToString(c.signingAlgo)
+		kg := createKeyGenerateRequest(teeID, common.HexToHash("0x01"), 1, c.keyType, c.signingAlgo, adminPubKeys, []common.Address{})
+
+		checkErr := CheckKeyGenerate(kg, teeID)
+		_, generateErr := GenerateNewKey(kg)
+		if c.allowed {
+			require.NoError(t, checkErr, name)
+			require.NoError(t, generateErr, name)
+			continue
+		}
+		require.ErrorContains(t, checkErr, "cannot use signing algorithm", name)
+		require.ErrorContains(t, generateErr, "cannot use signing algorithm", name)
+	}
+}
+
+// Every supported signing algorithm has key types to be generated under.
+func TestEveryAlgorithmHasKeyTypes(t *testing.T) {
+	require.Len(t, keyTypesByAlgo, len(Algos))
+	for _, algo := range Algos {
+		require.NotEmpty(t, keyTypesByAlgo[algo], convert.CommonHashToString(algo))
+	}
+}
+
+// A bitcoin wallet publishes, signs and verifies through the btc package, under
+// its key type's chain parameters.
+func TestBitcoinWalletDispatchesToBTC(t *testing.T) {
+	for _, kt := range BTCKeyTypes {
+		w := btcWallet(t, kt)
+		params, err := BTCKeyParams(kt)
+		require.NoError(t, err)
+
+		pub, err := w.PubKey()
+		require.NoError(t, err)
+		want, err := btc.PubKey(w.PrivateKey, params)
+		require.NoError(t, err)
+		require.Equal(t, want, pub)
+
+		msg := []byte("backup split")
+		sig, err := w.Sign(msg)
+		require.NoError(t, err)
+		require.NoError(t, VerifySignature(msg, sig, pub, BTCSignAlgo))
+	}
 }

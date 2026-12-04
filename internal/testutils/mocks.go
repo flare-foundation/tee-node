@@ -24,16 +24,19 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
+	btcutils "github.com/flare-foundation/go-flare-common/pkg/btc/utils"
 	"github.com/flare-foundation/go-flare-common/pkg/random"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
-	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/payments"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/verification"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/wallet"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/structs/walletpayments"
 	"github.com/stretchr/testify/require"
 )
 
-// CreateMockWallet provisions a wallet in storage via the key generate
+// CreateMockWallet provisions an XRP wallet in storage via the key generate
 // instruction and returns its existence proof, for tests purposes.
 func CreateMockWallet(
 	t *testing.T,
@@ -43,6 +46,25 @@ func CreateMockWallet(
 	walletID common.Hash,
 	keyID uint64,
 	rewardEpochID uint32,
+	adminPrivKeys, cosignerPrivKeys []*ecdsa.PrivateKey,
+) wallet.IWalletKeyManagerKeyExistence {
+	t.Helper()
+
+	return CreateMockWalletOfType(t, iSndD, ps, ws, walletID, keyID, rewardEpochID,
+		wallets.XRPType, wallets.XRPSignAlgo, adminPrivKeys, cosignerPrivKeys)
+}
+
+// CreateMockWalletOfType is CreateMockWallet for a given key type and signing
+// algorithm.
+func CreateMockWalletOfType(
+	t *testing.T,
+	iSndD node.WalletNode,
+	ps *policy.Storage,
+	ws *walletstorage.Storage,
+	walletID common.Hash,
+	keyID uint64,
+	rewardEpochID uint32,
+	keyType, signingAlgo common.Hash,
 	adminPrivKeys, cosignerPrivKeys []*ecdsa.PrivateKey,
 ) wallet.IWalletKeyManagerKeyExistence {
 	t.Helper()
@@ -70,8 +92,8 @@ func CreateMockWallet(
 		TeeId:       iSndD.TeeID(),
 		WalletId:    walletID,
 		KeyId:       keyID,
-		KeyType:     wallets.XRPType,
-		SigningAlgo: wallets.XRPSignAlgo,
+		KeyType:     keyType,
+		SigningAlgo: signingAlgo,
 		ConfigConstants: wallet.IWalletKeyManagerKeyConfigConstants{
 			AdminsPublicKeys:   adminPubKeys,
 			AdminsThreshold:    uint64(len(adminPubKeys)),
@@ -122,9 +144,9 @@ func BuildMockPaymentOriginalMessage(
 ) []byte {
 	t.Helper()
 
-	originalMessage := payments.ITeePaymentsPaymentInstructionMessage{
+	originalMessage := walletpayments.IPaymentsPaymentInstructionMessage{
 		WalletId: mockWallet,
-		TeeIdKeyIdPairs: []payments.TeeIdKeyIdPair{{
+		TeeIdKeyIdPairs: []walletpayments.TeeIdKeyIdPair{{
 			TeeId: teeID,
 			KeyId: keyID,
 		}},
@@ -137,7 +159,7 @@ func BuildMockPaymentOriginalMessage(
 		Nonce:            uint64(0),
 	}
 
-	originalMessageEncoded, err := abi.Arguments{payments.MessageArguments[op.Pay]}.Pack(originalMessage)
+	originalMessageEncoded, err := abi.Arguments{walletpayments.MessageArguments[op.Pay]}.Pack(originalMessage)
 	require.NoError(t, err)
 
 	return originalMessageEncoded
@@ -325,4 +347,26 @@ func StartMockSignServer(t *testing.T, actionResponseChan chan *types.ActionResu
 	t.Cleanup(srv.Close)
 
 	return srv.URL
+}
+
+// BTCAccountHash names the account of a Bitcoin signing set at account index 0
+// as the chain does: keccak256(abi.encode(sourceID, accountAddress)), where the
+// account address is the set's anchor 0 (the P2WSH multisig at external index
+// 0), encoded for the keys' network.
+func BTCAccountHash(t *testing.T, sourceID [32]byte, signers [][]byte, threshold uint64) [32]byte {
+	t.Helper()
+	env := csp.Envelope{PublicKeys: signers}
+	params, err := env.KeyParams()
+	require.NoError(t, err)
+	keySet, err := account.NewWalletKeySet(env.PublicKeys, threshold, params)
+	require.NoError(t, err)
+	acct, err := keySet.AccountKeySet(0)
+	require.NoError(t, err)
+	script, _, err := acct.Script(account.External, 0)
+	require.NoError(t, err)
+	addr, err := btcutils.P2WSHAddress(script, params)
+	require.NoError(t, err)
+	h, err := walletpayments.AccountHash(sourceID, addr.EncodeAddress())
+	require.NoError(t, err)
+	return h
 }

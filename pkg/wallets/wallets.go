@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"slices"
 
+	"github.com/btcsuite/btcd/chaincfg"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -14,6 +15,8 @@ import (
 	"github.com/flare-foundation/fcc-node/pkg/types"
 	"github.com/flare-foundation/fcc-node/pkg/utils"
 	"github.com/flare-foundation/go-flare-common/pkg/abicoder"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/account"
+	"github.com/flare-foundation/go-flare-common/pkg/convert"
 	csigning "github.com/flare-foundation/go-flare-common/pkg/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
@@ -23,7 +26,10 @@ import (
 var EVMSignAlgo = utils.ToHash("keccak256-secp256k1-ecdsa")
 var VRFAlgo = utils.ToHash("keccak256-secp256k1-vrf")
 var XRPSignAlgo = utils.ToHash("sha512half-secp256k1-ecdsa")
-var Algos = []common.Hash{EVMSignAlgo, XRPSignAlgo, VRFAlgo}
+
+var BTCSignAlgo = utils.ToHash("sha256d-secp256k1-ecdsa")
+
+var Algos = []common.Hash{EVMSignAlgo, XRPSignAlgo, VRFAlgo, BTCSignAlgo}
 var XRPType = utils.ToHash("XRP")
 var EVMType = utils.ToHash("EVM")
 
@@ -31,6 +37,60 @@ var EVMType = utils.ToHash("EVM")
 var KeyExistenceCoder = abicoder.MustNew[wallet.IWalletKeyManagerKeyExistence](wallet.KeyExistenceStructArg)
 
 var backupIDCoder = abicoder.MustNew[wallet.IWalletBackupManagerBackupId](wallet.BackupIdStructArg)
+
+var BTCType = utils.ToHash("BTC")
+var TestBTCType = utils.ToHash("testBTC")
+
+var BTCKeyTypes = []common.Hash{BTCType, TestBTCType}
+
+// BTCKeyParams returns the key parameters of a Bitcoin key type's coin: coin 0
+// for BTCType and coin 1 for TestBTCType. Other key types are rejected.
+func BTCKeyParams(keyType common.Hash) (*chaincfg.Params, error) {
+	switch keyType {
+	case BTCType:
+		return account.KeyParamsForCoinType(account.CoinTypeBitcoin)
+	case TestBTCType:
+		return account.KeyParamsForCoinType(account.CoinTypeTestnet)
+	default:
+		return nil, fmt.Errorf("key type %q is not a Bitcoin key type (want BTC or testBTC)", convert.CommonHashToString(keyType))
+	}
+}
+
+// BTCKeyType returns the Bitcoin key type of a coin, the inverse of
+// BTCKeyParams: BTCType for coin 0 and TestBTCType for coin 1. Other coins are
+// rejected.
+func BTCKeyType(coin uint32) (common.Hash, error) {
+	switch coin {
+	case account.CoinTypeBitcoin:
+		return BTCType, nil
+	case account.CoinTypeTestnet:
+		return TestBTCType, nil
+	default:
+		return common.Hash{}, fmt.Errorf("coin %d' has no Bitcoin key type", coin)
+	}
+}
+
+// keyTypesByAlgo lists the key types a key of each signing algorithm can be
+// generated under. It follows the pairs the contracts allow for a project.
+var keyTypesByAlgo = map[common.Hash][]common.Hash{
+	XRPSignAlgo: {XRPType},
+	EVMSignAlgo: {EVMType},
+	VRFAlgo:     {EVMType},
+	BTCSignAlgo: BTCKeyTypes,
+}
+
+// checkKeyTypeAndAlgo checks that a key of the key type can use the signing
+// algorithm.
+func checkKeyTypeAndAlgo(keyType, signingAlgo common.Hash) error {
+	keyTypes, ok := keyTypesByAlgo[signingAlgo]
+	if !ok {
+		return errors.New("signing algorithm not supported")
+	}
+	if !slices.Contains(keyTypes, keyType) {
+		return fmt.Errorf("key type %q cannot use signing algorithm %q", convert.CommonHashToString(keyType), convert.CommonHashToString(signingAlgo))
+	}
+	return nil
+}
 
 // ParseKeyGenerate decodes the key generation instruction payload.
 func ParseKeyGenerate(instructionData *instruction.DataFixed) (wallet.IWalletKeyManagerKeyGenerate, error) {
@@ -85,11 +145,7 @@ func CheckKeyGenerate(newWalletRequest wallet.IWalletKeyManagerKeyGenerate, teeI
 		return errors.New("cosigner list contains duplicate addresses")
 	}
 
-	if !slices.Contains(Algos, newWalletRequest.SigningAlgo) {
-		return errors.New("signing algorithm not supported")
-	}
-
-	return nil
+	return checkKeyTypeAndAlgo(newWalletRequest.KeyType, newWalletRequest.SigningAlgo)
 }
 
 // ValidateWalletMemberCounts enforces the maximum number of administrators

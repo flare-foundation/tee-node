@@ -15,10 +15,14 @@ import (
 	"github.com/flare-foundation/fcc-node/internal/settings"
 	"github.com/flare-foundation/fcc-node/internal/wallets"
 	"github.com/flare-foundation/fcc-node/pkg/types"
+	publicwallets "github.com/flare-foundation/fcc-node/pkg/wallets"
+	"github.com/flare-foundation/fcc-node/pkg/wallets/btc"
+	"github.com/flare-foundation/go-flare-common/pkg/btc/csp"
 	"github.com/flare-foundation/go-flare-common/pkg/logger"
 	"github.com/flare-foundation/go-flare-common/pkg/policy"
 	csigning "github.com/flare-foundation/go-flare-common/pkg/signing"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/instruction"
+	"github.com/flare-foundation/go-flare-common/pkg/tee/op"
 	"github.com/flare-foundation/go-flare-common/pkg/tee/xrpl"
 )
 
@@ -51,7 +55,7 @@ func (p *Processor) SignXRPLPayment(
 	_ []common.Address,
 	_ *policy.SigningPolicy,
 ) ([]byte, []byte, error) {
-	inst, err := types.ParsePaymentInstruction(dataFixed)
+	inst, err := types.ParseXRPLPaymentInstruction(dataFixed)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -84,15 +88,19 @@ func (p *Processor) SignXRPLPayment(
 	}
 
 	p.RLock()
-	privateKeys, err := loadPrivateKeys(p.Storage, inst.WalletId, keyIDs, dataFixed)
+	keys, err := loadKeys(p.Storage, inst.WalletId, keyIDs, dataFixed, publicwallets.XRPType, publicwallets.XRPSignAlgo)
 	p.RUnlock()
+	if err != nil {
+		return nil, nil, err
+	}
+	privateKeys, err := xrplPrivateKeys(keys)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	signedTxs := make(types.XRPSignResponse, len(entries))
 	for i := range entries {
-		signedTxs[i], err = buildSignedTx(inst, privateKeys, i)
+		signedTxs[i], err = buildSignedXRPLTx(inst, privateKeys, i)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -184,4 +192,92 @@ func (p *Processor) SignXRPLPayment(
 	}
 
 	return []byte{}, nil, nil
+}
+
+// SignBTCPayment checks a settled CSP proposal and, at Threshold, signs it.
+// OriginalMessage is the finalized instruction and AdditionalFixedMessage the
+// proposal package, bound to it by the package hash.
+func (p *Processor) SignBTCPayment(
+	ctx context.Context,
+	submissionTag types.SubmissionTag,
+	dataFixed *instruction.DataFixed,
+	_ []hexutil.Bytes,
+	_ []common.Address,
+	_ *policy.SigningPolicy,
+) ([]byte, []byte, error) {
+	instr, err := csp.DecodeInstruction(dataFixed.OriginalMessage)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(dataFixed.AdditionalFixedMessage) == 0 {
+		return nil, nil, errors.New("no proposal envelope was attached to the instruction")
+	}
+	teeID := p.TeeID()
+	keyIDs := instr.KeyIDsFor(teeID)
+	if len(keyIDs) == 0 {
+		return nil, nil, errors.New("no keys for signing")
+	}
+
+	chainID, err := p.ChainID()
+	if err != nil {
+		return nil, nil, err
+	}
+	proposal, err := btc.ParseProposal(op.HashToOPCommand(dataFixed.OPCommand), instr, dataFixed.AdditionalFixedMessage, chainID)
+	if err != nil {
+		return nil, nil, err
+	}
+	// A proposal's keys are all under one coin, so every key signing it must be
+	// of that coin's key type.
+	keyType, err := publicwallets.BTCKeyType(proposal.Coin())
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Timeout check before locking wallet storage
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	p.RLock()
+	keys, err := loadKeys(p.Storage, instr.WalletId, keyIDs, dataFixed, keyType, publicwallets.BTCSignAlgo)
+	p.RUnlock()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Every key is of keyType, so all are handled with its parameters.
+	params, err := publicwallets.BTCKeyParams(keyType)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, w := range keys {
+		if err := btc.CheckProposal(w.PrivateKey, params, proposal); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	switch submissionTag {
+	case types.Threshold:
+	case types.End:
+		return []byte{}, nil, nil
+	default:
+		return nil, nil, errors.New("unexpected submission tag")
+	}
+
+	resp := types.BTCSignResponse{TxID: common.Hash(proposal.TxID())}
+	for _, w := range keys {
+		sigs, serr := btc.SignProposal(ctx, w.PrivateKey, proposal)
+		if serr != nil {
+			return nil, nil, serr
+		}
+		for _, s := range sigs {
+			resp.Signatures = append(resp.Signatures, types.BTCSignatureResponse{KeyID: w.KeyID, InputSignature: s})
+		}
+	}
+
+	encoded, err := json.Marshal(resp)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encoding signature set: %w", err)
+	}
+	return encoded, nil, nil
 }
