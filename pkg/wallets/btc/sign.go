@@ -10,6 +10,21 @@ import (
 	"github.com/ethereum/go-ethereum/crypto/secp256k1"
 )
 
+// signInput signs a BIP-143 sighash, without further hashing, with an input's
+// key, derived by deriveKey, and returns the signature and the key's
+// compressed public key.
+func signInput(k *extendedPrivateKey, sighash []byte) ([]byte, []byte, error) {
+	pub, err := publicKey(&k.key)
+	if err != nil {
+		return nil, nil, err
+	}
+	sig, err := sign(&k.key, pub, sighash)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sig, pub, nil
+}
+
 // sign signs a 32-byte BIP-143 sighash and returns the DER signature
 // without the sighash type byte. It signs with libsecp256k1, which is constant
 // time, since btcec's signing leaks the nonce through timing. The nonce is

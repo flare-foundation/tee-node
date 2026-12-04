@@ -87,29 +87,6 @@ func parseExtendedPublicKey(b []byte) (*hdkeychain.ExtendedKey, error) {
 	return account.ParseSerializedXpub(b)
 }
 
-// signInput signs a BIP-143 sighash, without further hashing, with the key at
-// the given coordinates below m/87'/coin', and returns the signature and the
-// compressed public key of the signing key.
-func signInput(seed []byte, params *chaincfg.Params, account uint32, chain uint8, index uint32, sighash []byte) ([]byte, []byte, error) {
-	if len(sighash) != 32 {
-		return nil, nil, fmt.Errorf("sighash is %d bytes, want 32", len(sighash))
-	}
-	k, err := deriveKey(seed, params, account, chain, index)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer k.zero()
-	pub, err := publicKey(&k.key)
-	if err != nil {
-		return nil, nil, err
-	}
-	sig, err := sign(&k.key, pub, sighash)
-	if err != nil {
-		return nil, nil, err
-	}
-	return sig, pub, nil
-}
-
 // PrivateKey returns the 32-byte private key at m/87'/coin', whose public key
 // is the published key. It signs the wallet's protocol messages, such as
 // backups; Bitcoin inputs are signed by keys below it. The caller clears the

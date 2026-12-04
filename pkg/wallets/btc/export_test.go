@@ -5,7 +5,12 @@ import "github.com/btcsuite/btcd/chaincfg"
 // SignInput signs a BIP-143 sighash, without further hashing, with the key at
 // the given coordinates below m/87'/coin'.
 func SignInput(seed []byte, params *chaincfg.Params, account uint32, chain uint8, index uint32, sighash []byte) ([]byte, error) {
-	sig, _, err := signInput(seed, params, account, chain, index, sighash)
+	k, err := deriveKey(seed, params, account, chain, index)
+	if err != nil {
+		return nil, err
+	}
+	defer k.zero()
+	sig, _, err := signInput(&k, sighash)
 	return sig, err
 }
 

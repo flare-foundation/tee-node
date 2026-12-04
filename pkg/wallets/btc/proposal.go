@@ -227,7 +227,12 @@ func SignProposal(ctx context.Context, seed []byte, p *Proposal) ([]multisig.Inp
 		if err != nil {
 			return nil, fmt.Errorf("computing the sighash of input %d: %w", i, err)
 		}
-		sig, pub, err := signInput(seed, p.params, p.env.AccountIndex, in.Chain, in.Index, sighash)
+		key, err := deriveKey(seed, p.params, p.env.AccountIndex, in.Chain, in.Index)
+		if err != nil {
+			return nil, fmt.Errorf("deriving the key of input %d: %w", i, err)
+		}
+		sig, pub, err := signInput(&key, sighash)
+		key.zero()
 		if err != nil {
 			return nil, fmt.Errorf("signing input %d: %w", i, err)
 		}
