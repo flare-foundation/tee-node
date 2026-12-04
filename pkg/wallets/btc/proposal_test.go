@@ -547,7 +547,7 @@ func parse(t *testing.T, command op.Command, env csp.Envelope, edits ...func(*cs
 func TestParseJudgesTheProposalAsTheCommandsKind(t *testing.T) {
 	_, xpubs := fleet(t, 3)
 	payment, _, _, _ := proposal(t, twoOfThree(xpubs))
-	assert.ErrorContains(t, parse(t, op.EscrowCreate, payment), "an escrow create carries no escrow terms")
+	assert.ErrorContains(t, parse(t, op.EscrowCreate, payment), "an escrow create carries no terms for the escrow it creates")
 	assert.ErrorContains(t, parse(t, op.Consolidate, payment), "declares 1 payments")
 	assert.ErrorContains(t, parse(t, op.Prove, payment), "is not a command a CSP proposal is signed under")
 
@@ -568,17 +568,17 @@ func TestParseMatchesPayAndReissueToTheAttempt(t *testing.T) {
 	assert.ErrorContains(t, parse(t, op.Pay, env, reissued), "does not dispatch attempt 1")
 }
 
-// A payment carries no escrow terms of its own, whether or not it spends an
-// expired escrow.
+// A payment creates no escrow, so its envelope carries no Escrow terms, whether
+// or not it spends an expired escrow (SpentEscrows).
 func TestParseRefusesAPaymentWithEscrowTerms(t *testing.T) {
 	_, xpubs := fleet(t, 3)
 	env, _, _, _ := proposal(t, twoOfThree(xpubs))
 	env.Escrow = testEscrow()
-	assert.ErrorContains(t, parse(t, op.Pay, env), "a payment or consolidation carries escrow terms")
+	assert.ErrorContains(t, parse(t, op.Pay, env), "a payment or consolidation carries terms for an escrow to create")
 
 	spend := escrowSpendProposal(t, xpubs)
 	spend.Escrow = testEscrow()
-	assert.ErrorContains(t, parse(t, op.Pay, spend), "a payment or consolidation carries escrow terms")
+	assert.ErrorContains(t, parse(t, op.Pay, spend), "a payment or consolidation carries terms for an escrow to create")
 }
 
 // Every kind may spend an expired escrow, and each machine signs it against its
@@ -620,7 +620,7 @@ func TestParseChecksTheEscrowCreateOutput(t *testing.T) {
 	}
 
 	env.Escrow = escrow.Terms{}
-	assert.ErrorContains(t, parse(t, op.EscrowCreate, env), "an escrow create carries no escrow terms")
+	assert.ErrorContains(t, parse(t, op.EscrowCreate, env), "an escrow create carries no terms for the escrow it creates")
 }
 
 func decodeTx(t *testing.T, raw []byte) *wire.MsgTx {
@@ -820,7 +820,7 @@ func TestParseSignsAConsolidationUnderConsolidate(t *testing.T) {
 
 	withTerms := env
 	withTerms.Escrow = testEscrow()
-	assert.ErrorContains(t, parse(t, op.Consolidate, withTerms), "carries escrow terms")
+	assert.ErrorContains(t, parse(t, op.Consolidate, withTerms), "carries terms for an escrow to create")
 
 	withPayments := env
 	withPayments.PaymentCount = 1

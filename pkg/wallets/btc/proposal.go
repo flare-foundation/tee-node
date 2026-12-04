@@ -96,21 +96,22 @@ func ParseProposal(command op.Command, instr csp.Instruction, raw []byte, chainI
 	return p, nil
 }
 
-// checkKind checks the transaction against the kind signed: an escrow create
-// pays into its escrow once, and a payment or a consolidation carries no
-// escrow terms, a consolidation paying only the wallet. Any kind may spend
-// expired escrows, whose witness scripts are built from the envelope's
-// SpentEscrows (csp.Envelope.InputScripts).
+// checkKind checks the transaction against the kind signed. Only an escrow
+// create creates an escrow: the envelope's Escrow holds the terms of the escrow
+// it pays into, exactly once, and is zero for a payment or a consolidation, a
+// consolidation paying only the wallet. Any kind may spend expired escrows,
+// whose terms are the envelope's SpentEscrows and whose witness scripts are
+// built from them (csp.Envelope.InputScripts).
 func (p *Proposal) checkKind() error {
 	env := p.env
 	if p.kind == csp.KindEscrowCreate {
 		if escrow.IsZero(env.Escrow) {
-			return errors.New("an escrow create carries no escrow terms")
+			return errors.New("an escrow create carries no terms for the escrow it creates")
 		}
 		return p.checkEscrowOutput()
 	}
 	if !escrow.IsZero(env.Escrow) {
-		return errors.New("a payment or consolidation carries escrow terms")
+		return errors.New("a payment or consolidation carries terms for an escrow to create; only an escrow create creates one")
 	}
 	if p.kind == csp.KindConsolidation {
 		return p.checkConsolidation()
